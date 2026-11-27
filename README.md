@@ -42,8 +42,8 @@ has been done yet.
 
 | Step | Where | Status |
 |---|---|---|
-| 1. Put this folder in a GitHub repo and push it | GitHub (owner's account) | Needs approval. Not done. |
-| 2. Start **Build and test** from the repo's Actions tab | GitHub-hosted Mac (`.github/workflows/build.yml`) | Not run |
+| 1. Put this folder in a GitHub repo and push it | GitHub (owner's account) | Done 2026-11-27: public repo `johnnygarcia254-wq/johnny-drums-content-pipeline` |
+| 2. Start **Build and test** from the repo's Actions tab | GitHub-hosted Mac (`.github/workflows/build.yml`) | Run #1: app and core compiled, unsigned `.ipa` built; core tests crashed after 4 passes (test-helper bug, fixed). Re-run pending. |
 | 3. Download the `DrumReels-unsigned-ipa` artifact and check its SHA-256 against the `.sha256` file | This PC | Not done |
 | 4. Install Apple's iTunes and iCloud for Windows (from apple.com, not the Microsoft Store) and one sideloading tool (Sideloadly from sideloadly.io, or AltServer from altstore.io) | This PC | Needs approval. Not done. Check each tool's current official instructions first. |
 | 5. Sign and install over USB with a **secondary** Apple ID. The owner types the password into the tool; Claude never enters it. | This PC and the iPhone | Not done |
@@ -133,8 +133,8 @@ approval and your signing team.
 | Swift source written | Yes: 8 core files, 3 test files, 5 app files, `Package.swift` |
 | `python tools/check_swift_structure.py` | Ran on Windows: 17 files, 0 bracket problems. This is a rough lint, **not** a compile. |
 | `python -m unittest discover -s tools -p "test_*.py"` | Ran on Windows: 6 tests passed. They check the sync-measurement **method** on synthetic signals, not the Swift code. |
-| Swift compilation | **Not done** (no Apple toolchain on this machine) |
-| XCTest suite (`swift test` or simulator) | **Not run** |
+| Swift compilation | **Done in the cloud** (GitHub macOS runner, run #1, 2026-11-27): app and `DrumReelsCore` compiled with only Sendable warnings |
+| XCTest suite (`swift test` or simulator) | **Partial** (run #1 on macOS): 4 passed, then a crash in the test helper `sampleCount` stopped the run; the rest did not run. Fix pushed; re-run pending. |
 | Simulator validation | **Not done** |
 | Real iPhone validation | **Not done** |
 | Real iRig acceptance clip | **Not done**; needs the clip path from the owner (see `docs/ACCEPTANCE_TEST.md`) |
@@ -160,3 +160,5 @@ approval and your signing team.
 source, build/handoff steps and check status.
 2026-11-27 — Claude (Claude Code), owner-authorized: added the no-Mac/free-Apple-ID route
 (cloud build workflow, sideloading steps and limits) and the new files to the layout table.
+2026-11-27 — Claude (Claude Code), owner-approved: updated the route table and check status after the
+GitHub push and cloud run #1.

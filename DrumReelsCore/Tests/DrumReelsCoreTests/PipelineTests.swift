@@ -130,8 +130,10 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(asbd.mFormatID, kAudioFormatMPEG4AAC)
         XCTAssertEqual(asbd.mChannelsPerFrame, 2)
 
-        let srcVideo = try await AVURLAsset(url: project.originalURL).loadTracks(withMediaType: .video)[0]
-        let srcCount = try await sampleCount(srcVideo), outCount = try await sampleCount(video[0])
+        let srcAsset = AVURLAsset(url: project.originalURL)
+        let srcVideo = try await srcAsset.loadTracks(withMediaType: .video)[0]
+        let srcCount = try await sampleCount(srcVideo, in: srcAsset)
+        let outCount = try await sampleCount(video[0], in: out)
         XCTAssertEqual(srcCount, outCount, "passthrough must keep every video frame")
     }
 
@@ -188,8 +190,9 @@ final class PipelineTests: XCTestCase {
         }
     }
 
-    private func sampleCount(_ track: AVAssetTrack) async throws -> Int {
-        let reader = try AVAssetReader(asset: track.asset!)
+    /// `asset` is passed in (not read from `track.asset`, which is weak) so it stays alive while reading.
+    private func sampleCount(_ track: AVAssetTrack, in asset: AVAsset) async throws -> Int {
+        let reader = try AVAssetReader(asset: asset)
         let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
         reader.add(out)
         reader.startReading()
@@ -198,3 +201,6 @@ final class PipelineTests: XCTestCase {
         return n
     }
 }
+
+// 2026-11-27 — Claude (Claude Code), owner-approved: sampleCount now takes the asset explicitly
+// (the weak track.asset was nil in cloud run #1 and crashed the test process).

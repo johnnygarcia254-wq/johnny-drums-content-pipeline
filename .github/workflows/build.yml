@@ -16,6 +16,10 @@ jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 40
+    defaults:
+      run:
+        # Explicit bash enables pipefail, so a failure before `| tee` fails the step.
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
@@ -67,3 +71,6 @@ jobs:
             core-tests.log
           if-no-files-found: ignore
           retention-days: 14
+
+# 2026-11-27 — Claude (Claude Code), owner-approved: added `shell: bash` (pipefail) after run #1
+# reported Success although `swift test` had crashed behind `| tee`.
