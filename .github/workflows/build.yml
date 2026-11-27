@@ -1,0 +1,69 @@
+# Builds Drum Reels on a GitHub-hosted Mac, because no Mac is available locally.
+# 1. Generates the Xcode project from project.yml (XcodeGen, installed on the temporary runner only).
+# 2. Builds an UNSIGNED iPhone app and packages it as DrumReels-unsigned.ipa (downloadable artifact).
+#    Signing happens later on Windows with a free Apple ID (Sideloadly or AltStore); see README.
+# 3. Runs the DrumReelsCore test suite on macOS (synthetic media only; no private recordings).
+# Runs only when started by hand (Actions tab > Build and test > Run workflow), to save Mac minutes.
+name: Build and test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build unsigned iPhone app
+        run: |
+          xcodebuild -project DrumReels.xcodeproj -scheme DrumReels \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee app-build.log
+
+      - name: Package unsigned .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/DrumReels.app Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload DrumReels-unsigned.ipa
+          shasum -a 256 DrumReels-unsigned.ipa | tee DrumReels-unsigned.ipa.sha256
+
+      - name: Upload unsigned app
+        uses: actions/upload-artifact@v4
+        with:
+          name: DrumReels-unsigned-ipa
+          path: |
+            DrumReels-unsigned.ipa
+            DrumReels-unsigned.ipa.sha256
+          retention-days: 14
+
+      - name: Core tests (macOS, synthetic fixtures)
+        working-directory: DrumReelsCore
+        run: swift test 2>&1 | tee ../core-tests.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-and-test-logs
+          path: |
+            app-build.log
+            core-tests.log
+          if-no-files-found: ignore
+          retention-days: 14

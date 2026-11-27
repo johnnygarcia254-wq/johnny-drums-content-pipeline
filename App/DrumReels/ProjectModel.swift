@@ -1,0 +1,166 @@
+import SwiftUI
+import AVFoundation
+import Observation
+import DrumReelsCore
+
+/// App state for milestone 1A: import -> extract -> process -> preview -> export -> measure sync.
+@MainActor
+@Observable
+final class ProjectModel {
+    enum Phase: Equatable {
+        case empty
+        case importing
+        case processing
+        case ready
+        case exporting(Double)
+        case failed(String)
+
+        var isBusy: Bool {
+            switch self {
+            case .importing, .processing, .exporting: return true
+            default: return false
+            }
+        }
+    }
+
+    private(set) var phase: Phase = .empty
+    private(set) var project: ImportedProject?
+    private(set) var extracted: ExtractedAudio?
+    private(set) var render: RenderResult?
+    private(set) var lastExportURL: URL?
+    private(set) var syncReport: SyncReport?
+    private(set) var isMeasuringSync = false
+    private(set) var originalVerified: Bool?
+
+    var settings = KitStripSettings() {
+        didSet { if settings != oldValue { scheduleRender() } }
+    }
+    var listenMode: ListenMode = .processed {
+        didSet { player.currentItem?.audioMix = preview?.audioMix(for: listenMode) }
+    }
+
+    let player = AVPlayer()
+    @ObservationIgnored private var preview: PreviewComposition?
+    @ObservationIgnored private var renderTask: Task<Void, Never>?
+    @ObservationIgnored private var playingSlot = 0
+    @ObservationIgnored private var renderInFlight = false
+    @ObservationIgnored private var renderAgain = false
+    @ObservationIgnored private var store: ProjectStore?
+
+    // MARK: Import
+
+    /// `securityScoped` is true for URLs from the Files importer.
+    func importMovie(from url: URL, securityScoped: Bool) async {
+        renderTask?.cancel()
+        player.replaceCurrentItem(with: nil)
+        preview = nil; render = nil; extracted = nil; syncReport = nil; lastExportURL = nil; originalVerified = nil
+        phase = .importing
+        let accessing = securityScoped && url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let store = try self.store ?? ProjectStore.defaultStore()
+            self.store = store
+            let project = try await Task.detached { try store.importOriginal(from: url) }.value
+            self.project = project
+            extracted = try await AudioExtractor.extract(from: project.originalURL, to: project.extractedAudioURL)
+            await renderNow()
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    // MARK: Process + preview
+
+    private func scheduleRender() {
+        guard extracted != nil, !phase.isBusyExporting else { return }
+        renderTask?.cancel()
+        renderTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350)) // debounce slider drags
+            guard !Task.isCancelled else { return }
+            await self?.renderNow()
+        }
+    }
+
+    /// Renders are serialized: one at a time, always into the slot the player is not using.
+    /// A settings change during a render queues exactly one follow-up render.
+    func renderNow() async {
+        guard project != nil, extracted != nil else { return }
+        if renderInFlight { renderAgain = true; return }
+        renderInFlight = true
+        defer { renderInFlight = false }
+        repeat {
+            renderAgain = false
+            await renderOnce()
+        } while renderAgain
+    }
+
+    private func renderOnce() async {
+        guard let project, let extracted else { return }
+        phase = .processing
+        let settings = self.settings
+        let slot = playingSlot + 1
+        let url = project.renderURL(slot: slot)
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                try OfflineRenderer.render(extracted, settings: settings, to: url)
+            }.value
+            let newPreview = try await PreviewBuilder.build(sourceURL: project.originalURL, processedAudioURL: result.fileURL,
+                                                            audioStart: extracted.startTime)
+            let resumeAt = player.currentTime()
+            let wasPlaying = player.rate != 0
+            player.replaceCurrentItem(with: newPreview.makePlayerItem(mode: listenMode))
+            _ = await player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero)
+            if wasPlaying { player.play() }
+            preview = newPreview
+            render = result
+            playingSlot = slot
+            phase = .ready
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    // MARK: Export
+
+    func export() async {
+        guard let project, let extracted, let render else { return }
+        renderTask?.cancel()
+        player.pause()
+        phase = .exporting(0)
+        syncReport = nil
+        do {
+            let result = try await VideoExporter.export(
+                sourceURL: project.originalURL, processedAudioURL: render.fileURL,
+                audioStart: extracted.startTime, to: project.nextExportURL(),
+                progress: { value in Task { @MainActor [weak self] in
+                    if case .exporting = self?.phase { self?.phase = .exporting(value) }
+                } })
+            lastExportURL = result.fileURL
+            originalVerified = try store?.verifyOriginal(project)
+            phase = .ready
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    func measureSync() async {
+        guard let project, let lastExportURL else { return }
+        isMeasuringSync = true
+        defer { isMeasuringSync = false }
+        do {
+            syncReport = try await SyncAnalyzer.measure(originalURL: project.originalURL, exportedURL: lastExportURL)
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    func fail(_ message: String) { phase = .failed(message) }
+
+    func dismissError() {
+        phase = render != nil ? .ready : .empty
+    }
+}
+
+private extension ProjectModel.Phase {
+    var isBusyExporting: Bool { if case .exporting = self { return true } else { return false } }
+}

@@ -1,0 +1,19 @@
+# Generated or build output (never commit)
+DrumReels.xcodeproj/
+build/
+Payload/
+*.ipa
+*.ipa.sha256
+*.log
+DrumReelsCore/.build/
+DrumReelsCore/.swiftpm/
+xcuserdata/
+__pycache__/
+.DS_Store
+
+# Never commit media or recordings to this repo
+*.mov
+*.mp4
+*.m4a
+*.caf
+*.wav
