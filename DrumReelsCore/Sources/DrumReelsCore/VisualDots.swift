@@ -14,15 +14,33 @@ public struct VisualZone: Codable, Equatable, Sendable, Identifiable {
     public var y: Float
     public var radius: Float
     public var enabled: Bool
+    /// Fire on movement alone: a clear strike in the dot triggers even with no sound (timing snaps to a
+    /// sound within 40 ms when there is one, else video timing, about one frame).
+    public var videoOnly: Bool
 
     public var id: DrumInstrument { instrument }
 
-    public init(instrument: DrumInstrument, x: Float, y: Float, radius: Float = 0.08, enabled: Bool = true) {
+    public init(instrument: DrumInstrument, x: Float, y: Float, radius: Float = 0.08, enabled: Bool = true,
+                videoOnly: Bool = false) {
         self.instrument = instrument
         self.x = x
         self.y = y
         self.radius = radius
         self.enabled = enabled
+        self.videoOnly = videoOnly
+    }
+
+    enum CodingKeys: String, CodingKey { case instrument, x, y, radius, enabled, videoOnly }
+
+    /// Dots saved before `videoOnly` existed still load.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        instrument = try c.decode(DrumInstrument.self, forKey: .instrument)
+        x = try c.decode(Float.self, forKey: .x)
+        y = try c.decode(Float.self, forKey: .y)
+        radius = try c.decodeIfPresent(Float.self, forKey: .radius) ?? 0.08
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        videoOnly = try c.decodeIfPresent(Bool.self, forKey: .videoOnly) ?? false
     }
 }
 
@@ -174,6 +192,7 @@ public struct DotEvidence: Sendable {
         let instrument: DrumInstrument
         let motion: [Float]
         let typical: Float
+        let videoOnly: Bool
     }
 
     let times: [Double]
@@ -189,7 +208,7 @@ public struct DotEvidence: Sendable {
             let motion = grid.motion(in: zone)
             let sorted = motion.sorted()
             let median = sorted.isEmpty ? 0 : sorted[sorted.count / 2]
-            return Zone(instrument: zone.instrument, motion: motion, typical: max(median, 0.5))
+            return Zone(instrument: zone.instrument, motion: motion, typical: max(median, 0.5), videoOnly: zone.videoOnly)
         }
         self.audioStartSeconds = audioStartSeconds
         // Sensitivity 0 → movement must be 6× the dot's usual; 100 → 1.5×.
@@ -199,6 +218,27 @@ public struct DotEvidence: Sendable {
     }
 
     public var instruments: [DrumInstrument] { zones.map(\.instrument) }
+
+    /// Strikes seen by "fire on movement alone" dots: (drum, audio-file seconds, strength 0...1). A strike is
+    /// a local peak of the dot's movement at least `threshold` × its usual movement, at most one per 80 ms;
+    /// its time is the middle of the two frames that changed.
+    public func movementStrikes() -> [(instrument: DrumInstrument, audioSeconds: Double, strength: Float)] {
+        var out: [(instrument: DrumInstrument, audioSeconds: Double, strength: Float)] = []
+        for zone in zones where zone.videoOnly {
+            let m = zone.motion
+            guard m.count > 2, m.count == times.count else { continue }
+            var last = -Double.infinity
+            for f in 1..<(m.count - 1) {
+                let ratio = m[f] / zone.typical
+                guard ratio >= threshold, m[f] >= m[f - 1], m[f] > m[f + 1] else { continue }
+                let t = (times[f] + times[f - 1]) / 2
+                guard t - last >= 0.08 else { continue }
+                last = t
+                out.append((zone.instrument, t - audioStartSeconds, min(1, max(0.3, ratio / (threshold * 3)))))
+            }
+        }
+        return out
+    }
     public var isEmpty: Bool { zones.isEmpty }
 
     /// The dot that moved clearly around a hit at `audioSeconds` (audio-file time), if any: the strongest
@@ -233,3 +273,5 @@ public struct DotEvidence: Sendable {
 // 2026-11-28 — Claude (Claude Code), owner-approved ("a hybrid of the triggering system plus the dot"):
 // new file — visual dots, display-oriented motion grid from the video, and dot voting on audio hits.
 // 2026-11-28 — Claude (Claude Code), owner-approved: any-sound sensitivity for the dot-only detector.
+// 2026-11-28 — Claude (Claude Code), owner-approved ("fire for movement on its own"): VisualZone.videoOnly
+// (backward-compatible decoding) and movementStrikes().

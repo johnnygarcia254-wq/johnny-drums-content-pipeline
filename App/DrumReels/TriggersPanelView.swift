@@ -181,6 +181,17 @@ struct TriggersPanel: View {
                                 if var z = model.dots.zone(for: instrument) { z.radius = value / 100; model.dots.setZone(z) }
                             }),
                           range: 3...25, format: "%.0f")
+                ToggleRow(label: "Fire on movement alone",
+                          isOn: Binding(
+                            get: { model.dots.zone(for: instrument)?.videoOnly ?? false },
+                            set: { value in
+                                if var z = model.dots.zone(for: instrument) { z.videoOnly = value; model.dots.setZone(z) }
+                            }))
+                if model.dots.zone(for: instrument)?.videoOnly == true {
+                    Text("Triggers on every clear strike in the dot, even with no sound. Lands exactly on a sound within 40 ms; otherwise on video timing (about one frame). Lower Dot sensitivity if it fires on small movements.")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
                 Button {
                     model.dots.removeZone(for: instrument)
                 } label: {
@@ -358,3 +369,4 @@ struct TriggersPanel: View {
 // dot sensitivity, "dot decides when clear", relabel count).
 // 2026-11-28 — Claude (Claude Code), owner-approved: Kick dot (place by the beater) added to the Dots tab.
 // 2026-11-28 — Claude (Claude Code), owner-approved: dots for all ten drum slots and the any-sound sensitivity.
+// 2026-11-28 — Claude (Claude Code), owner-approved: per-dot "Fire on movement alone" switch.

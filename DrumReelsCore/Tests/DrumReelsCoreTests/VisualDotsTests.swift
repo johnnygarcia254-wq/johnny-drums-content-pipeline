@@ -90,6 +90,56 @@ final class VisualDotsTests: XCTestCase {
         }
     }
 
+    /// "Fire on movement alone": strikes trigger with no sound (about one frame of timing), and snap to a
+    /// sound when one starts within 40 ms. Off, the same movement triggers nothing.
+    func testMovementAloneFiresAndSnapsToSound() {
+        let strikeTimes = [1.0, 2.0, 3.0, 4.0]
+        var x = [Float](repeating: 0, count: Int(5 * rate))
+        var seed: UInt32 = 3
+        for i in x.indices {   // quiet room
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            x[i] = (Float(seed) / Float(UInt32.max) * 2 - 1) * 0.001
+        }
+        // Only the strike at 3.0 s makes a sound (a soft pad tap starting 10 ms after the frame change).
+        let soundStart = 3.0 - 1.0 / 30 / 2 + 0.01
+        for j in 0..<Int(0.15 * rate) {
+            let t = Double(j) / rate
+            x[Int(soundStart * rate) + j] += Float(0.4 * sin(2 * Double.pi * 300 * t) * exp(-t / 0.03))
+        }
+        let analysis = HitAnalysis(mono: x, sampleRate: rate)
+
+        let columns = 36, rows = 20, fps = 30.0
+        let frameCount = Int(5 * fps)
+        var frames = [UInt8](repeating: 90, count: frameCount * columns * rows)
+        for t in strikeTimes {
+            let f = Int(t * fps)
+            for j in 8...12 { for i in 20...24 { frames[f * columns * rows + j * columns + i] = 230 } }
+        }
+        let grid = MotionGrid(columns: columns, rows: rows, times: (0..<frameCount).map { Double($0) / fps }, frames: frames)
+        var dots = DotSettings()
+        dots.setZone(VisualZone(instrument: .snare, x: 22.5 / Float(columns), y: 10.5 / Float(rows), videoOnly: true))
+        let hits = analysis.hits(settings: TriggerSettings(), dots: DotEvidence(grid: grid, settings: dots, audioStartSeconds: 0))
+        let snares = hits.filter { $0.instrument == .snare }
+        XCTAssertEqual(snares.count, strikeTimes.count, "one hit per strike: \(snares.map { Double($0.frame) / rate })")
+        for t in strikeTimes where t != 3.0 {
+            XCTAssertTrue(snares.contains { $0.fromMovement && abs(Double($0.frame) / rate - t) <= 1.0 / fps },
+                          "silent strike at \(t) should fire from movement within one frame")
+        }
+        XCTAssertTrue(snares.contains { abs(Double($0.frame) / rate - soundStart) < 0.002 },
+                      "the strike with a sound should land on the sound")
+
+        dots.setZone(VisualZone(instrument: .snare, x: 22.5 / Float(columns), y: 10.5 / Float(rows), videoOnly: false))
+        let off = analysis.hits(settings: TriggerSettings(), dots: DotEvidence(grid: grid, settings: dots, audioStartSeconds: 0))
+        XCTAssertFalse(off.contains { $0.fromMovement }, "movement-only firing must be off when the switch is off")
+    }
+
+    func testOldSavedDotsStillLoad() throws {
+        let json = #"{"zones":[{"instrument":"snare","x":0.3,"y":0.4,"radius":0.1,"enabled":true}],"sensitivity":50,"dotDecides":true}"#
+        let dots = try JSONDecoder().decode(DotSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(dots.zones.first?.videoOnly, false)
+        XCTAssertEqual(dots.zones.first?.x ?? 0, 0.3, accuracy: 1e-6)
+    }
+
     func testMotionGridReadsTheVideoAndSeesTheFlashes() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DotsTest-\(UUID().uuidString)")
         let fixture = try await SyntheticMovieFactory.make(in: dir)
@@ -110,3 +160,4 @@ final class VisualDotsTests: XCTestCase {
 // 2026-11-28 — Claude (Claude Code), owner-approved: new tests for the hybrid visual dots.
 // 2026-11-28 — Claude (Claude Code), owner-approved: also checks a snare-only take gives no kicks (presence floor).
 // 2026-11-28 — Claude (Claude Code), owner-approved: any-sound (pots and pans) dot test.
+// 2026-11-28 — Claude (Claude Code), owner-approved: movement-alone firing test and old-dot loading test.

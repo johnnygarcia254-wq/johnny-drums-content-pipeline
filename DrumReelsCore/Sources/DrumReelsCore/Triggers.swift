@@ -71,13 +71,17 @@ public struct DetectedHit: Codable, Sendable, Equatable {
     public let byDot: Bool
     /// True when the owner added or relabelled this hit by hand.
     public let edited: Bool
+    /// True when a "fire on movement alone" dot triggered it.
+    public let fromMovement: Bool
 
-    public init(instrument: DrumInstrument, frame: Int64, velocity: Float, byDot: Bool = false, edited: Bool = false) {
+    public init(instrument: DrumInstrument, frame: Int64, velocity: Float, byDot: Bool = false, edited: Bool = false,
+                fromMovement: Bool = false) {
         self.instrument = instrument
         self.frame = frame
         self.velocity = velocity
         self.byDot = byDot
         self.edited = edited
+        self.fromMovement = fromMovement
     }
 }
 
@@ -100,7 +104,8 @@ public struct HitEdits: Codable, Equatable, Sendable {
         for hit in hits {
             if removed.contains(where: { near($0, hit.frame) }) { continue }
             if let key = relabeled.keys.first(where: { near($0, hit.frame) }), let label = relabeled[key] {
-                out.append(DetectedHit(instrument: label, frame: hit.frame, velocity: hit.velocity, byDot: hit.byDot, edited: true))
+                out.append(DetectedHit(instrument: label, frame: hit.frame, velocity: hit.velocity, byDot: hit.byDot, edited: true,
+                                       fromMovement: hit.fromMovement))
             } else {
                 out.append(hit)
             }
@@ -683,6 +688,27 @@ public struct HitAnalysis: Sendable {
                 all.append(DetectedHit(instrument: label, frame: onset.frame, velocity: onset.velocity, byDot: byDot))
             }
         }
+        // "Fire on movement alone" dots: each clear strike triggers, snapped to any sound onset within 40 ms.
+        if let dots {
+            let strikes = dots.movementStrikes()
+            if !strikes.isEmpty {
+                // Only real sounds count for snapping: at least 4× the take's median level (not background hiss).
+                let floor = full.isEmpty ? 0 : full.sorted()[full.count / 2] * 4
+                let sounds = onsets(band: full, window: 4, lag: 3, sensitivity: dots.anySoundSensitivity)
+                    .filter { full[min(full.count - 1, $0.hop + 3)] >= floor }
+                    .map(\.frame)
+                let snap = Int64(0.04 * sampleRate)
+                for strike in strikes where settings.isActive(strike.instrument) && strike.audioSeconds >= 0 {
+                    var frame = Int64(strike.audioSeconds * sampleRate)
+                    if let nearest = sounds.min(by: { abs($0 - frame) < abs($1 - frame) }), abs(nearest - frame) <= snap {
+                        frame = nearest
+                    }
+                    all.append(DetectedHit(instrument: strike.instrument, frame: frame, velocity: strike.strength,
+                                           byDot: true, fromMovement: true))
+                }
+            }
+        }
+
         // Several detectors can find the same hit: keep one per drum within 30 ms.
         all.sort { $0.frame < $1.frame }
         let minGap = Int64(0.03 * sampleRate)
@@ -969,3 +995,5 @@ public struct SampleLayer: Sendable {
 // (remove/relabel/add, matched within 10 ms), DetectedHit.edited, any-sound detector labelled only by dots.
 // 2026-11-28 — Claude (Claude Code), owner-approved ("see where it's triggering on the peaks"): WaveSource and
 // HitAnalysis.envelope for the Hits timeline waveform.
+// 2026-11-28 — Claude (Claude Code), owner-approved: movement-only dot hits (snapped to sound within 40 ms);
+// DetectedHit.fromMovement.

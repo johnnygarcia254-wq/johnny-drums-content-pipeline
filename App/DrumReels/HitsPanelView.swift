@@ -174,9 +174,14 @@ struct HitsPanel: View {
                     guard abs(s - center) <= window / 2 else { continue }
                     let xp = CGFloat((s - (center - window / 2)) / window) * w
                     let tick = CGRect(x: xp - 1.5, y: y + 4, width: 3, height: rowH - 8)
-                    // Red = found by sound, white = decided by a dot, green outline = your edit.
+                    // Red = found by sound, white = decided by a dot, hollow white = fired by movement alone,
+                    // green outline = your edit.
                     let color: Color = hit.byDot ? .white : Theme.redBright
-                    context.fill(Path(tick), with: .color(color.opacity(0.35 + 0.65 * Double(hit.velocity))))
+                    if hit.fromMovement {
+                        context.stroke(Path(tick), with: .color(.white), lineWidth: 1.5)
+                    } else {
+                        context.fill(Path(tick), with: .color(color.opacity(0.35 + 0.65 * Double(hit.velocity))))
+                    }
                     if hit.edited { context.stroke(Path(tick.insetBy(dx: -1.5, dy: -1.5)), with: .color(Theme.ok), lineWidth: 1.5) }
                     if picked == hit { context.stroke(Path(tick.insetBy(dx: -3, dy: -2)), with: .color(.white), lineWidth: 2) }
                 }
@@ -215,7 +220,7 @@ struct HitsPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("\(pick.instrument.label) · \(preciseTime(seconds)) · strength \(Int(pick.velocity * 100))%")
                     .font(.subheadline.weight(.semibold).monospacedDigit())
-                Text(pick.edited ? "Set by you" : pick.byDot ? "Decided by a dot" : "Found by sound")
+                Text(pick.edited ? "Set by you" : pick.fromMovement ? "Fired by movement in its dot" : pick.byDot ? "Decided by a dot" : "Found by sound")
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
                 HStack(spacing: 8) {
@@ -262,6 +267,10 @@ struct HitsPanel: View {
         HStack(spacing: 12) {
             legend(Theme.redBright, "sound")
             legend(.white, "dot")
+            HStack(spacing: 4) {
+                Rectangle().stroke(Color.white, lineWidth: 1).frame(width: 4, height: 12).accessibilityHidden(true)
+                Text("movement").font(.caption2).foregroundStyle(Theme.muted)
+            }
             legend(Theme.ok, "your edit")
             Spacer()
             if !model.edits.isEmpty {
@@ -289,3 +298,4 @@ struct HitsPanel: View {
 
 // 2026-11-28 — Claude (Claude Code), owner-approved ("triggering timeline to reconcile", "see where it's
 // triggering on the peaks"): new file — Hits tool with waveform + trigger markers, per-drum lanes, inspect/fix/add.
+// 2026-11-28 — Claude (Claude Code), owner-approved: hollow ticks and inspector text for movement-fired hits.
