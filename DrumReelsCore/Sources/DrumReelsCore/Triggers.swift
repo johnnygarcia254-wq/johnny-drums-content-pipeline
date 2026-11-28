@@ -638,8 +638,8 @@ public struct HitAnalysis: Sendable {
 /// Simple synthesized drum sounds (no downloads or licensing). Deterministic.
 /// Kick and snare have five variants each; variant 0 is the original sound.
 public enum SampleBank {
-    public static let kickNames = ["Punch", "Deep", "Tight", "808", "Vintage"]
-    public static let snareNames = ["Crack", "Fat", "Tight", "Rimshot", "Lo-fi"]
+    public static let kickNames = ["Punch", "Deep", "Tight", "808", "Vintage", "Metal", "Metal Tight"]
+    public static let snareNames = ["Crack", "Fat", "Tight", "Rimshot", "Lo-fi", "Metal", "Metal Ring"]
 
     /// The selectable sample names for a drum (one built-in sound for the others).
     public static func variantNames(for instrument: DrumInstrument) -> [String] {
@@ -703,10 +703,33 @@ public enum SampleBank {
             }
         }
 
+        /// Beater click for metal kicks: a short high tone plus bright noise.
+        func beaterClick(_ seconds: Double, tone: Double, level: Double, decay: Double) -> [Float] {
+            var previous: Float = 0
+            return make(seconds) { t in
+                let white = noise()
+                let bright = Double(white - previous)
+                previous = white
+                return (level * sin(2 * Double.pi * tone * t) + 0.6 * level * bright) * exp(-t / decay)
+            }
+        }
+        func mix(_ a: [Float], _ b: [Float]) -> [Float] {
+            var out = a.count >= b.count ? a : b
+            let other = a.count >= b.count ? b : a
+            for i in other.indices { out[i] += other[i] }
+            return out
+        }
+
         var out: [Float]
         switch instrument {
         case .kick:
             switch variant {
+            case 5:   // Metal: tight low thump with a sharp beater click
+                out = mix(pitched(0.35, from: 180, to: 55, glide: 0.012, decay: 0.12, click: 0),
+                          beaterClick(0.03, tone: 3200, level: 0.9, decay: 0.004))
+            case 6:   // Metal Tight: shorter and clickier, for fast double-kick parts
+                out = mix(pitched(0.18, from: 200, to: 60, glide: 0.008, decay: 0.06, click: 0),
+                          beaterClick(0.025, tone: 4000, level: 1.0, decay: 0.003))
             case 1:   // Deep: low, long boom
                 out = pitched(0.8, from: 90, to: 40, glide: 0.05, decay: 0.35, click: 0.05)
             case 2:   // Tight: short, clicky
@@ -724,6 +747,12 @@ public enum SampleBank {
             }
         case .snare:
             switch variant {
+            case 5:   // Metal: bright, cracking, squashed
+                out = snare(0.3, tones: [(220, 0.6, 0.05), (400, 0.35, 0.03)], noiseLevel: 0.9, noiseDecay: 0.08, click: 0.8)
+                    .map { Float(tanh(2.2 * Double($0))) }
+            case 6:   // Metal Ring: higher tuned, with more ring
+                out = snare(0.45, tones: [(260, 0.5, 0.12), (520, 0.3, 0.15), (1100, 0.12, 0.1)],
+                            noiseLevel: 0.7, noiseDecay: 0.09, click: 0.6)
             case 1:   // Fat: lower, longer body and wires
                 out = snare(0.4, tones: [(160, 0.7, 0.09), (280, 0.3, 0.06)], noiseLevel: 0.6, noiseDecay: 0.16)
             case 2:   // Tight: high, short
@@ -844,3 +873,5 @@ public struct SampleLayer: Sendable {
 // clearly moving dot relabel a hit (always, or only when the sound match is unsure); DetectedHit.byDot.
 // 2026-11-28 — Claude (Claude Code), owner-approved: 15% presence floor for kick and snare onsets (cloud run #11
 // found kicks on every snare in a snare-only take).
+// 2026-11-28 — Claude (Claude Code), owner-approved ("add metal snare and kick samples"): Metal and Metal Tight
+// kicks (beater click), Metal and Metal Ring snares.

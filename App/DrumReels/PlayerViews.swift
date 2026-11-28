@@ -40,7 +40,7 @@ struct DotsOverlay: View {
                             let size = CGFloat(zone.radius) * 2 * rect.width
                             let lit = zone.enabled && audioSeconds.isFinite
                                 && model.hasHit(zone.instrument, nearAudioSeconds: audioSeconds)
-                            let color = zone.instrument == .hihat ? Color.white : Theme.redBright
+                            let color = dotColor(zone.instrument)
                             ZStack {
                                 Circle().fill(color.opacity(lit ? 0.55 : 0))
                                 Circle().stroke(color.opacity(zone.enabled ? 1 : 0.35),
@@ -87,6 +87,15 @@ struct DotsOverlay: View {
         var w = size.width, h = size.width / aspect
         if h > size.height { h = size.height; w = h * aspect }
         return CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h)
+    }
+}
+
+/// Dot colours: kick bone, snare bright red, hi-hat white (purple stays for the original audio).
+func dotColor(_ instrument: DrumInstrument) -> Color {
+    switch instrument {
+    case .kick: return Theme.muted
+    case .hihat: return .white
+    default: return Theme.redBright
     }
 }
 
@@ -221,3 +230,4 @@ struct TimelineStrip: View {
 // (own video surface, transport bar and seekable timeline).
 // 2026-11-28 — Claude (Claude Code), owner-approved: timeline shows trigger hit ticks (1B).
 // 2026-11-28 — Claude (Claude Code), owner-approved: DotsOverlay (visual trigger dots over the video, tap to place).
+// 2026-11-28 — Claude (Claude Code), owner-approved: shared dotColor (kick dot added).

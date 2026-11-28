@@ -65,12 +65,12 @@ final class TriggerTests: XCTestCase {
         XCTAssertEqual(moved.detectionBand(for: .snare), body)
     }
 
-    /// Five distinct, usable kick and snare samples, and the layer plays the chosen one.
+    /// Seven distinct, usable kick and snare samples (incl. two metal each), and the layer plays the chosen one.
     func testKickAndSnareVariants() {
         for instrument in [DrumInstrument.kick, .snare] {
-            XCTAssertEqual(SampleBank.variantNames(for: instrument).count, 5)
+            XCTAssertEqual(SampleBank.variantNames(for: instrument).count, 7)
             var seen: [[Float]] = []
-            for variant in 0..<5 {
+            for variant in 0..<7 {
                 let s = SampleBank.sample(instrument, variant: variant, sampleRate: rate)
                 XCTAssertGreaterThan(s.count, Int(0.1 * rate), "\(instrument) \(variant) too short")
                 let peak = s.map { abs($0) }.max() ?? 0
@@ -165,3 +165,4 @@ final class TriggerTests: XCTestCase {
 // group switch); settings use the per-drum subscript.
 // 2026-11-28 — Claude (Claude Code), owner-approved: test for retuning kick/snare detection stems and the separation measure.
 // 2026-11-28 — Claude (Claude Code), owner-approved: test for the five kick and snare variants.
+// 2026-11-28 — Claude (Claude Code), owner-approved: variant test now covers the seven kicks and snares.

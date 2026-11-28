@@ -92,7 +92,7 @@ struct TriggersPanel: View {
         case .kickSnare:
             return "Kick and snare work without teaching. Teach them too if cymbals or toms get taken for them. Hits show as white ticks on the timeline."
         case .dots:
-            return "Dots work with the sound triggers: the sound finds exactly when a hit happens, and the dot says which drum it was, from movement inside the dot at that moment. Place each dot on the part of the drum the stick hits. A dot only counts when it clearly moved more than usual; raise Dot sensitivity if it misses hits, lower it if it grabs hits from nearby drums. Dots are kept for future takes filmed from the same spot."
+            return "Kick: place its dot by the beater, where it hits the head. Snare and hi-hat: where the stick lands. Dots work with the sound triggers: the sound finds exactly when a hit happens, and the dot says which drum it was, from movement inside the dot at that moment. Place each dot on the part of the drum the stick hits. A dot only counts when it clearly moved more than usual; raise Dot sensitivity if it misses hits, lower it if it grabs hits from nearby drums. Dots are kept for future takes filmed from the same spot."
         case .toms, .cymbals:
             return "To teach a drum: drag the timeline so the playhead sits on a clear hit of that drum (just after it is fine), then tap Teach. Do it 3 or more times on different hits. Taught sounds are kept for future takes. A drum is only triggered once it has been taught."
         }
@@ -100,7 +100,7 @@ struct TriggersPanel: View {
 
     // MARK: Dots
 
-    private static let dotDrums: [DrumInstrument] = [.snare, .hihat]
+    private static let dotDrums: [DrumInstrument] = [.kick, .snare, .hihat]
 
     @ViewBuilder private var dotsSection: some View {
         if model.isReadingVideo {
@@ -137,11 +137,12 @@ struct TriggersPanel: View {
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Circle()
-                    .stroke(instrument == .hihat ? Color.white : Theme.redBright, lineWidth: 2)
+                    .stroke(dotColor(instrument), lineWidth: 2)
                     .frame(width: 14, height: 14)
                     .accessibilityHidden(true)
                 Text(instrument.label).font(.subheadline.weight(.semibold))
-                Text(status).font(.caption).foregroundStyle(Theme.muted)
+                Text(instrument == .kick && zone == nil && !placing ? "place by the beater" : status)
+                    .font(.caption).foregroundStyle(Theme.muted)
                 Spacer()
                 Button {
                     model.placingDot = placing ? nil : instrument
@@ -349,3 +350,4 @@ struct TriggersPanel: View {
 // 2026-11-28 — Claude (Claude Code), owner-approved: Sample picker (5 kicks, 5 snares) on the Kick and Snare rows.
 // 2026-11-28 — Claude (Claude Code), owner-approved: Dots tab (snare and hi-hat dots: place/move, on/off, size,
 // dot sensitivity, "dot decides when clear", relabel count).
+// 2026-11-28 — Claude (Claude Code), owner-approved: Kick dot (place by the beater) added to the Dots tab.
