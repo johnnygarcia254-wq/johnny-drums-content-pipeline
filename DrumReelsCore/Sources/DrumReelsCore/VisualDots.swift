@@ -55,6 +55,17 @@ public struct DotSettings: Codable, Equatable, Sendable {
 
     public init() {}
 
+    enum CodingKeys: String, CodingKey { case zones, sensitivity, dotDecides, anySoundSensitivity }
+
+    /// Settings saved by older versions (missing newer fields) still load, with defaults for what is missing.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        zones = try c.decodeIfPresent([VisualZone].self, forKey: .zones) ?? []
+        sensitivity = try c.decodeIfPresent(Float.self, forKey: .sensitivity) ?? 50
+        dotDecides = try c.decodeIfPresent(Bool.self, forKey: .dotDecides) ?? true
+        anySoundSensitivity = try c.decodeIfPresent(Float.self, forKey: .anySoundSensitivity) ?? 50
+    }
+
     public func zone(for instrument: DrumInstrument) -> VisualZone? {
         zones.first { $0.instrument == instrument }
     }
@@ -275,3 +286,5 @@ public struct DotEvidence: Sendable {
 // 2026-11-28 — Claude (Claude Code), owner-approved: any-sound sensitivity for the dot-only detector.
 // 2026-11-28 — Claude (Claude Code), owner-approved ("fire for movement on its own"): VisualZone.videoOnly
 // (backward-compatible decoding) and movementStrikes().
+// 2026-11-28 — Claude (Claude Code), owner-approved: DotSettings loads saves from older versions (cloud run #15
+// showed v0.9/v0.10 dots would have been dropped after updating).
