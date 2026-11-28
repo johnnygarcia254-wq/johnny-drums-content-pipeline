@@ -5,7 +5,12 @@ roadmap are in the canonical wiki note,
 [johnny-drums-content-pipeline](../../wiki/entities/johnny-drums-content-pipeline.md). This folder
 holds the app source. Ecosystem rules are in the root [AGENTS.md](../../AGENTS.md).
 
-## Current state: milestone 1A source, not yet compiled
+## Current state: milestone 1A, installed on the owner's iPhone
+
+**Update 2026-11-27:** the app now builds in the cloud (14/14 core tests) and version 0.2 is
+sideloaded on the owner's iPhone, where import and processing work. The real iRig acceptance
+test is still to do. See [Chosen route](#chosen-route-no-mac-free-apple-id-owner-decision-2026-11-27)
+and [Status of checks](#status-of-checks). The two paragraphs below are the original note.
 
 **Written:** the source for the first working slice. It imports a drum video, keeps the original
 unchanged, extracts the embedded iRig mic audio, processes the whole kit (level, EQ, compressor,
@@ -37,18 +42,21 @@ iPhone**. Expect a short round of compile fixes on the first Xcode build. See
 
 There is no Mac available, and the owner chose a free Apple ID over the $99/year Developer
 Program. The app is built in the cloud and signed and installed from this Windows PC. Each step
-below that involves an account, an install or a push needs the owner's OK first. None of them
-has been done yet.
+below that involves an account, an install or a push needs the owner's OK first. Steps 1–6 were
+done on 2026-11-27 with the owner's OK.
 
 | Step | Where | Status |
 |---|---|---|
 | 1. Put this folder in a GitHub repo and push it | GitHub (owner's account) | Done 2026-11-27: public repo `johnnygarcia254-wq/johnny-drums-content-pipeline` |
-| 2. Start **Build and test** from the repo's Actions tab | GitHub-hosted Mac (`.github/workflows/build.yml`) | Run #2 (commit 3956eca): all steps passed; unsigned `.ipa` built; 14/14 core tests passed. (Run #1 crashed in a test helper, now fixed.) |
-| 3. Download the `DrumReels-unsigned-ipa` artifact and check its SHA-256 against the `.sha256` file | This PC | Not done |
-| 4. Install Apple's iTunes and iCloud for Windows (from apple.com, not the Microsoft Store) and one sideloading tool (Sideloadly from sideloadly.io, or AltServer from altstore.io) | This PC | Needs approval. Not done. Check each tool's current official instructions first. |
-| 5. Sign and install over USB with a **secondary** Apple ID. The owner types the password into the tool; Claude never enters it. | This PC and the iPhone | Not done |
-| 6. On the iPhone: turn on Settings › Privacy & Security › Developer Mode, and trust the developer profile under Settings › General › VPN & Device Management | iPhone | Not done |
+| 2. Start **Build and test** from the repo's Actions tab | GitHub-hosted Mac (`.github/workflows/build.yml`) | Run #4 (commit 549606b): all steps passed; 14/14 core tests. (Run #1 crashed in a test helper; run #3 failed to compile; both fixed.) |
+| 3. Download the `DrumReels-unsigned-ipa` artifact and check its SHA-256 against the `.sha256` file | This PC | Done for runs #2 and #4; hashes matched. |
+| 4. Install Apple's iTunes and iCloud for Windows (from apple.com, not the Microsoft Store) and one sideloading tool (Sideloadly from sideloadly.io, or AltServer from altstore.io) | This PC | Done: iTunes 12.13.12.3 (with Apple Mobile Device Support 20.0.1.47), iCloud 7.21.0.23, AltServer 1.8.04. |
+| 5. Sign and install with a **secondary** Apple ID. The owner types the password into the tool; Claude never enters it. | This PC and the iPhone | Done with AltStore. The `.ipa` goes to the phone through Google Drive, then Files › Share › AltStore. Version 0.2 installed. |
+| 6. On the iPhone: turn on Settings › Privacy & Security › Developer Mode, and trust the developer profile under Settings › General › VPN & Device Management | iPhone | Done |
 | 7. Run `docs/ACCEPTANCE_TEST.md` with one iRig clip | iPhone | Not done |
+
+AltStore needs the app's `Info.plist` to carry a version; `project.yml` sets `MARKETING_VERSION`
+and `CURRENT_PROJECT_VERSION`. Raise them for each new build you install.
 
 What the workflow does: it generates the Xcode project from `project.yml`, builds an unsigned
 iPhone app, packages `DrumReels-unsigned.ipa` with its SHA-256, then runs the `DrumReelsCore`
@@ -136,7 +144,7 @@ approval and your signing team.
 | Swift compilation | **Done in the cloud** (GitHub macOS runner, run #1, 2026-11-27): app and `DrumReelsCore` compiled with only Sendable warnings |
 | XCTest suite (`swift test` or simulator) | **Passed on macOS** (cloud run #2, 2026-11-27): 14/14 on synthetic fixtures only. Bypass export sync about 0 ms at start and end (r ≈ 1.00); processed export about −0.003 ms (r ≈ 0.94); measured chain latency 256 frames, matching the units' reported latency. Not run in an iOS simulator or on an iPhone. |
 | Simulator validation | **Not done** |
-| Real iPhone validation | **Not done** |
+| Real iPhone validation | **Partly done** (2026-11-27, owner-reported): v0.2 imports a drum video and processes it. v0.1 crashed after processing (seek before the player item was ready), fixed in `ProjectModel.swift`. Export and sync measurement on the phone not yet reported. |
 | Real iRig acceptance clip | **Not done**; needs the clip path from the owner (see `docs/ACCEPTANCE_TEST.md`) |
 
 ## Known limits of this first slice
@@ -162,3 +170,5 @@ source, build/handoff steps and check status.
 (cloud build workflow, sideloading steps and limits) and the new files to the layout table.
 2026-11-27 — Claude (Claude Code), owner-approved: updated the route table and check status after the
 GitHub push and cloud runs #1 and #2.
+2026-11-27 — Claude (Claude Code), owner-approved: marked route steps 2–6 done (run #4, installs,
+AltStore install of v0.2), added the version note and the first iPhone result.
