@@ -41,6 +41,46 @@ final class ProjectModel {
     }
     private(set) var hits: [DetectedHit] = []
     @ObservationIgnored private var hitAnalysis: HitAnalysis?
+    /// Taught drum sounds (1C). Saved on the phone and reused for every take.
+    private(set) var calibration = ProjectModel.loadCalibration() {
+        didSet {
+            if calibration != oldValue {
+                ProjectModel.saveCalibration(calibration)
+                updateHits()
+                scheduleRender()
+            }
+        }
+    }
+
+    private static let calibrationKey = "triggerCalibration.v1"
+
+    private static func loadCalibration() -> TriggerCalibration {
+        guard let data = UserDefaults.standard.data(forKey: calibrationKey),
+              let value = try? JSONDecoder().decode(TriggerCalibration.self, from: data) else { return TriggerCalibration() }
+        return value
+    }
+
+    private static func saveCalibration(_ value: TriggerCalibration) {
+        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: calibrationKey) }
+    }
+
+    /// Teaches `instrument` from the hit nearest the playhead (within 150 ms). False if none was found.
+    func teach(_ instrument: DrumInstrument) -> Bool {
+        guard let analysis = hitAnalysis, let audio = extracted else { return false }
+        let seconds = player.currentTime().seconds - audio.startTime.seconds
+        guard seconds.isFinite, seconds >= 0 else { return false }
+        let frame = Int64(seconds * audio.sampleRate)
+        guard let onset = analysis.onsetNear(frame: frame, within: Int64(0.15 * audio.sampleRate)),
+              let features = analysis.features(at: onset) else { return false }
+        calibration.add(features, for: instrument)
+        return true
+    }
+
+    func forget(_ instruments: [DrumInstrument]) {
+        var updated = calibration
+        for i in instruments { updated.forget(i) }
+        calibration = updated
+    }
     var listenMode: ListenMode = .processed {
         didSet { player.currentItem?.audioMix = preview?.audioMix(for: listenMode) }
     }
@@ -83,7 +123,7 @@ final class ProjectModel {
     }
 
     private func updateHits() {
-        hits = hitAnalysis?.hits(settings: triggers) ?? []
+        hits = hitAnalysis?.hits(settings: triggers, calibration: calibration) ?? []
     }
 
     // MARK: Process + preview
@@ -202,3 +242,5 @@ private extension ProjectModel.Phase {
 // helper (cloud run #3 failed to compile: the async overload was chosen).
 // 2026-11-28 — Claude (Claude Code), owner-approved: 1B triggers — hit analysis after import, hits
 // re-picked when trigger settings change, sample layer passed to the render (off when bypassed).
+// 2026-11-28 — Claude (Claude Code), owner-approved: 1C — saved drum calibration with teach/forget;
+// hits are labelled with it.

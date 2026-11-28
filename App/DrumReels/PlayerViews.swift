@@ -79,7 +79,8 @@ struct TransportBar: View {
 /// One detected hit, as a position along the take (0...1).
 struct HitMark {
     let fraction: Double
-    let isKick: Bool
+    /// Kick and toms: lower half of the lane. Snare and cymbals: upper half.
+    let isLow: Bool
 }
 
 struct TimelineStrip: View {
@@ -104,11 +105,11 @@ struct TimelineStrip: View {
                         lane(hasTake ? Theme.redBright.opacity(listenMode == .processed ? 0.9 : 0.4) : Theme.line, height: 14)
                             .overlay {
                                 if !marks.isEmpty {
-                                    // Trigger hits: kick ticks in the lower half, snare ticks in the upper half.
+                                    // Trigger hits: kick/toms in the lower half, snare/cymbals in the upper half.
                                     Canvas { context, size in
                                         for mark in marks {
                                             let x = CGFloat(mark.fraction) * size.width
-                                            let rect = CGRect(x: x, y: mark.isKick ? size.height / 2 : 0,
+                                            let rect = CGRect(x: x, y: mark.isLow ? size.height / 2 : 0,
                                                               width: 1.5, height: size.height / 2)
                                             context.fill(Path(rect), with: .color(.white.opacity(0.9)))
                                         }

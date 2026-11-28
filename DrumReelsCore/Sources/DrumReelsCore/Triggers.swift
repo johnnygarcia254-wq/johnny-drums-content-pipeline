@@ -1,18 +1,50 @@
 import AVFoundation
 
-// Milestone 1B, first slice: kick and snare triggers from the room mic.
-// Hits are found offline in the extracted audio; a sample layer is mixed into the render at
-// those exact frames. No AI separation, no downloads; the samples are generated in code.
+// Milestones 1B–1C: drum triggers from the room mic.
+// Hits are found offline in the extracted audio and a sample layer is mixed into the render at those
+// exact frames. Kick and snare work untaught. Toms and cymbals need teaching: the owner marks a few
+// hits of each drum and the app labels hits by the nearest learned sound fingerprint.
+// No AI separation, no downloads; the samples are generated in code.
 
-public enum DrumInstrument: String, Codable, Sendable, CaseIterable {
-    case kick, snare
+public enum DrumInstrument: String, Codable, Sendable, CaseIterable, Identifiable {
+    case kick, snare, tom1, tom2, tom3, tom4, crash, ride1, ride2, hihat
+
+    public enum Group: Sendable { case kickSnare, toms, cymbals }
+
+    public var id: Self { self }
+
+    public var label: String {
+        switch self {
+        case .kick: return "Kick"
+        case .snare: return "Snare"
+        case .tom1: return "Tom 1"
+        case .tom2: return "Tom 2"
+        case .tom3: return "Tom 3"
+        case .tom4: return "Tom 4"
+        case .crash: return "Crash"
+        case .ride1: return "Ride 1"
+        case .ride2: return "Ride 2"
+        case .hihat: return "Hi-hat"
+        }
+    }
+
+    public var group: Group {
+        switch self {
+        case .kick, .snare: return .kickSnare
+        case .tom1, .tom2, .tom3, .tom4: return .toms
+        case .crash, .ride1, .ride2, .hihat: return .cymbals
+        }
+    }
+
+    public static let toms: [DrumInstrument] = [.tom1, .tom2, .tom3, .tom4]
+    public static let cymbals: [DrumInstrument] = [.crash, .ride1, .ride2, .hihat]
 }
 
 public struct DetectedHit: Sendable, Equatable {
     public let instrument: DrumInstrument
     /// Onset position in the extracted audio (same timeline as the render input).
     public let frame: Int64
-    /// 0.2...1, from the hit's level relative to the loudest hit of that instrument.
+    /// 0.2...1, from the hit's level relative to the loudest hit in its detection band.
     public let velocity: Float
 
     public init(instrument: DrumInstrument, frame: Int64, velocity: Float) {
@@ -24,7 +56,7 @@ public struct DetectedHit: Sendable, Equatable {
 
 public struct TriggerChannelSettings: Codable, Equatable, Sendable {
     public var enabled = true
-    /// 0...100. Higher finds quieter hits (and more false ones).
+    /// 0...100. Kick and snare only; toms and cymbals use their group's sensitivity.
     public var sensitivity: Float = 50
     /// 0...100. Sample level added on top of the room mic.
     public var blend: Float = 50
@@ -33,34 +65,73 @@ public struct TriggerChannelSettings: Codable, Equatable, Sendable {
 }
 
 public struct TriggerSettings: Codable, Equatable, Sendable {
-    public var kick = TriggerChannelSettings()
-    public var snare = TriggerChannelSettings()
+    public var channels: [DrumInstrument: TriggerChannelSettings] = [:]
+    public var tomsEnabled = true
+    public var cymbalsEnabled = true
+    /// 0...100, for the shared tom and cymbal detectors.
+    public var tomsSensitivity: Float = 50
+    public var cymbalsSensitivity: Float = 50
 
     public init() {}
 
     public subscript(_ instrument: DrumInstrument) -> TriggerChannelSettings {
-        get { instrument == .kick ? kick : snare }
-        set { if instrument == .kick { kick = newValue } else { snare = newValue } }
+        get { channels[instrument] ?? TriggerChannelSettings() }
+        set { channels[instrument] = newValue }
+    }
+
+    /// On, and its group (toms or cymbals) is on.
+    public func isActive(_ instrument: DrumInstrument) -> Bool {
+        guard self[instrument].enabled else { return false }
+        switch instrument.group {
+        case .kickSnare: return true
+        case .toms: return tomsEnabled
+        case .cymbals: return cymbalsEnabled
+        }
     }
 }
 
-// MARK: - Detection
+/// Learned sound fingerprints (examples taught by the owner). Reusable across takes.
+public struct TriggerCalibration: Codable, Equatable, Sendable {
+    public var examples: [DrumInstrument: [[Float]]] = [:]
+
+    public init() {}
+
+    public func count(_ instrument: DrumInstrument) -> Int { examples[instrument]?.count ?? 0 }
+    public func isTaught(_ instrument: DrumInstrument) -> Bool { count(instrument) > 0 }
+
+    public mutating func add(_ features: [Float], for instrument: DrumInstrument) {
+        examples[instrument, default: []].append(features)
+    }
+
+    public mutating func forget(_ instrument: DrumInstrument) { examples[instrument] = nil }
+
+    func centroid(_ instrument: DrumInstrument) -> [Float]? {
+        guard let list = examples[instrument], let first = list.first else { return nil }
+        var sum = [Float](repeating: 0, count: first.count)
+        for v in list where v.count == sum.count { for i in sum.indices { sum[i] += v[i] } }
+        return sum.map { $0 / Float(list.count) }
+    }
+}
+
+// MARK: - Filters and band envelopes
 
 struct Biquad {
     var b0: Float, b1: Float, b2: Float, a1: Float, a2: Float
     var x1: Float = 0, x2: Float = 0, y1: Float = 0, y2: Float = 0
 
-    /// RBJ cookbook low-pass or high-pass, Q 0.707.
-    static func make(lowpass: Bool, frequency: Double, sampleRate: Double, q: Double = 0.7071) -> Biquad {
-        let w0 = 2 * Double.pi * frequency / sampleRate
+    enum Kind { case lowpass, highpass, bandpass }
+
+    /// RBJ cookbook filters (band-pass with 0 dB peak gain).
+    static func make(_ kind: Kind, frequency: Double, sampleRate: Double, q: Double = 0.7071) -> Biquad {
+        let w0 = 2 * Double.pi * min(frequency, sampleRate * 0.45) / sampleRate
         let cw = cos(w0)
         let alpha = sin(w0) / (2 * q)
         let a0 = 1 + alpha
         let b0: Double, b1: Double, b2: Double
-        if lowpass {
-            b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2
-        } else {
-            b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2
+        switch kind {
+        case .lowpass: b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2
+        case .highpass: b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2
+        case .bandpass: b0 = alpha; b1 = 0; b2 = -alpha
         }
         return Biquad(b0: Float(b0 / a0), b1: Float(b1 / a0), b2: Float(b2 / a0),
                       a1: Float(-2 * cw / a0), a2: Float((1 - alpha) / a0))
@@ -73,60 +144,90 @@ struct Biquad {
     }
 }
 
-/// Per-hop RMS of the full signal, a low band (kick, < 100 Hz) and a high band (snare wires, > 1.5 kHz).
+/// Per-hop RMS of the full signal, a low band (< 100 Hz), a high band (> 1.5 kHz) and an
+/// 8-band octave bank (60 Hz … 8 kHz) used for fingerprints and the tom/cymbal detectors.
 struct BandAccumulator {
+    static let bankCenters: [Double] = [60, 120, 250, 500, 1000, 2000, 4000, 8000]
+
     let sampleRate: Double
     var lp1: Biquad, lp2: Biquad, hp1: Biquad, hp2: Biquad
+    var bankFilters: [Biquad]
     var sumFull: Float = 0, sumLow: Float = 0, sumHigh: Float = 0
+    var bankSums: [Float]
     var count = 0
     var full: [Float] = [], low: [Float] = [], high: [Float] = []
+    var bank: [[Float]]
 
     init(sampleRate: Double) {
         self.sampleRate = sampleRate
-        lp1 = Biquad.make(lowpass: true, frequency: 100, sampleRate: sampleRate)
+        lp1 = Biquad.make(.lowpass, frequency: 100, sampleRate: sampleRate)
         lp2 = lp1
-        hp1 = Biquad.make(lowpass: false, frequency: 1500, sampleRate: sampleRate)
+        hp1 = Biquad.make(.highpass, frequency: 1500, sampleRate: sampleRate)
         hp2 = hp1
+        bankFilters = Self.bankCenters.map { Biquad.make(.bandpass, frequency: $0, sampleRate: sampleRate, q: 1.41) }
+        bankSums = [Float](repeating: 0, count: Self.bankCenters.count)
+        bank = [[Float]](repeating: [], count: Self.bankCenters.count)
     }
 
     mutating func feed(_ x: Float) {
         let l = lp2.process(lp1.process(x))
         let h = hp2.process(hp1.process(x))
         sumFull += x * x; sumLow += l * l; sumHigh += h * h
+        for b in 0..<bankFilters.count {
+            let y = bankFilters[b].process(x)
+            bankSums[b] += y * y
+        }
         count += 1
         if count == HitAnalysis.hopSize {
             let n = Float(HitAnalysis.hopSize)
             full.append((sumFull / n).squareRoot())
             low.append((sumLow / n).squareRoot())
             high.append((sumHigh / n).squareRoot())
+            for b in 0..<bankSums.count {
+                bank[b].append((bankSums[b] / n).squareRoot())
+                bankSums[b] = 0
+            }
             sumFull = 0; sumLow = 0; sumHigh = 0; count = 0
         }
     }
 
     func finish() -> HitAnalysis {
-        HitAnalysis(sampleRate: sampleRate, full: full, low: low, high: high)
+        HitAnalysis(sampleRate: sampleRate, full: full, low: low, high: high, bank: bank)
     }
 }
 
-/// Band envelopes of one take. Picking hits from it is fast, so sensitivity changes do not re-read audio.
+// MARK: - Analysis, detection and labelling
+
+/// Band envelopes of one take. Picking hits from it is fast, so setting changes do not re-read audio.
 ///
-/// Method: a hit is a local peak in the rise of the band's smoothed level (kick: low band over 16 hops,
-/// snare: high band over 4 hops) above a threshold set by sensitivity relative to the take's strongest rises; at most one hit
-/// per instrument per 60 ms. The onset frame is then taken from the unfiltered signal (no filter delay):
-/// the first 64-sample hop where its level passes 25% of the rise. Resolution is one hop (1.3 ms at 48 kHz).
-/// Known limit: cymbals and hi-hats also have high-frequency energy and can be taken for snare hits.
+/// Detection: a hit is a local peak in the rise of a band's smoothed level above a threshold set by
+/// sensitivity relative to the take's strongest rises, at most one per 60 ms per detector. Detectors:
+/// kick (low band, 16-hop window), snare (high band, 4 hops), toms (120–500 Hz bank bands, 8 hops),
+/// cymbals (4–8 kHz bank bands, 4 hops). The onset frame comes from the unfiltered level (no filter
+/// delay): the first 64-sample hop past 25% of the rise (1.3 ms resolution at 48 kHz).
+///
+/// Labelling: each detected onset gets a fingerprint (attack level in 8 octave bands, level-normalized,
+/// plus how fast each band decays) and takes the label of the nearest taught drum among its detector's
+/// candidates. An untaught kick or snare keeps its own detector's label unless a taught drum is close.
+/// Known limits: one label per detector per onset (a kick and crash together can give one of them from
+/// a shared detector, but each also has its own detector); accuracy on real takes is not yet measured.
 public struct HitAnalysis: Sendable {
     public static let hopSize = 64
+    /// Fingerprint distance above which an untaught kick/snare onset keeps its own label.
+    static let rejectDistance: Float = 2.0
+
     public let sampleRate: Double
     let full: [Float]
     let low: [Float]
     let high: [Float]
+    let bank: [[Float]]
 
-    init(sampleRate: Double, full: [Float], low: [Float], high: [Float]) {
+    init(sampleRate: Double, full: [Float], low: [Float], high: [Float], bank: [[Float]]) {
         self.sampleRate = sampleRate
         self.full = full
         self.low = low
         self.high = high
+        self.bank = bank
     }
 
     public init(mono: [Float], sampleRate: Double) {
@@ -159,26 +260,25 @@ public struct HitAnalysis: Sendable {
         return acc.finish()
     }
 
-    /// Hits of every enabled instrument, in time order.
-    public func hits(settings: TriggerSettings) -> [DetectedHit] {
-        var all: [DetectedHit] = []
-        for instrument in DrumInstrument.allCases where settings[instrument].enabled {
-            all += hits(for: instrument, sensitivity: settings[instrument].sensitivity)
-        }
-        return all.sorted { $0.frame < $1.frame }
+    // MARK: Onsets
+
+    struct Onset {
+        let hop: Int
+        let frame: Int64
+        let velocity: Float
     }
 
-    /// `sensitivity` is 0...100.
-    public func hits(for instrument: DrumInstrument, sensitivity: Float) -> [DetectedHit] {
-        let band = instrument == .kick ? low : high
-        let count = band.count
-        guard count > 8, full.count == count else { return [] }
+    private func sum(_ bands: [Int]) -> [Float] {
+        var out = [Float](repeating: 0, count: full.count)
+        for b in bands where b < bank.count && bank[b].count == out.count {
+            for i in out.indices { out[i] += bank[b][i] }
+        }
+        return out
+    }
 
-        // Level smoothed over `window` hops, and its rise over `lag` hops. The kick band needs the longer
-        // window (about 21 ms): its low tone makes the per-hop level ripple, which a short window turns
-        // into extra hits (seen in a Python dry run of this code: 25 kicks found for 5).
-        let window = instrument == .kick ? 16 : 4
-        let lag = instrument == .kick ? 6 : 3
+    /// Rise of `band` smoothed over `window` hops, compared `lag` hops back.
+    private func rise(of band: [Float], window: Int, lag: Int) -> [Float] {
+        let count = band.count
         var smooth = [Float](repeating: 0, count: count)
         var running: Float = 0
         for h in 0..<count {
@@ -187,10 +287,26 @@ public struct HitAnalysis: Sendable {
             smooth[h] = running / Float(window)
         }
         var rise = [Float](repeating: 0, count: count)
-        for h in lag..<count { rise[h] = max(0, smooth[h] - smooth[h - lag]) }
+        if count > lag { for h in lag..<count { rise[h] = max(0, smooth[h] - smooth[h - lag]) } }
+        return rise
+    }
 
+    /// First hop at or after `lo` (up to `hi`) where the unfiltered level passes 25% of its rise.
+    private func onsetHop(from lo: Int, to hi: Int) -> Int {
+        let base = full[lo]
+        let top = full[lo...hi].max() ?? base
+        let mark = base + 0.25 * (top - base)
+        var k = lo
+        while k < hi && full[k] < mark { k += 1 }
+        return k
+    }
+
+    func onsets(band: [Float], window: Int, lag: Int, sensitivity: Float) -> [Onset] {
+        let count = band.count
+        guard count > window + lag + 2, full.count == count else { return [] }
+        let r = rise(of: band, window: window, lag: lag)
         // Reference = 99.9th percentile of the positive rises (robust to one freak spike).
-        let positive = rise.filter { $0 > 0 }.sorted()
+        let positive = r.filter { $0 > 0 }.sorted()
         guard !positive.isEmpty else { return [] }
         let reference = positive[min(positive.count - 1, Int(Double(positive.count) * 0.999))]
         guard reference > 0 else { return [] }
@@ -199,22 +315,136 @@ public struct HitAnalysis: Sendable {
         let refractory = max(1, Int(0.06 * sampleRate) / Self.hopSize)
         let loudest = band.max() ?? 1
 
-        var result: [DetectedHit] = []
+        var result: [Onset] = []
         var last = -refractory - 1
-        for h in 1..<(count - 1) where rise[h] > threshold && rise[h] >= rise[h - 1] && rise[h] > rise[h + 1] {
+        for h in 1..<(count - 1) where r[h] > threshold && r[h] >= r[h - 1] && r[h] > r[h + 1] {
             guard h - last > refractory else { continue }
             last = h
-            // Onset from the unfiltered level.
-            let lo = max(0, h - window - 6)
-            let hi = min(count - 1, h + 2)
-            let base = full[lo]
-            let top = full[lo...hi].max() ?? base
-            let mark = base + 0.25 * (top - base)
-            var k = lo
-            while k < hi && full[k] < mark { k += 1 }
+            let k = onsetHop(from: max(0, h - window - 6), to: min(count - 1, h + 2))
             let peak = band[h...min(count - 1, h + 6)].max() ?? 0
             let velocity = min(1, max(0.2, (peak / max(loudest, 1e-9)).squareRoot()))
-            result.append(DetectedHit(instrument: instrument, frame: Int64(k * Self.hopSize), velocity: velocity))
+            result.append(Onset(hop: k, frame: Int64(k * Self.hopSize), velocity: velocity))
+        }
+        return result
+    }
+
+    // MARK: Fingerprints
+
+    /// Attack level per octave band (first 30 ms, level-normalized) and each band's decay
+    /// (80–250 ms level minus attack level), in natural-log units. Nil too close to the end.
+    public func features(at frame: Int64) -> [Float]? {
+        let start = Int(frame) / Self.hopSize
+        let attackHops = max(2, Int(0.03 * sampleRate) / Self.hopSize)
+        let tailFrom = start + Int(0.08 * sampleRate) / Self.hopSize
+        let tailTo = start + Int(0.25 * sampleRate) / Self.hopSize
+        guard start >= 0, start + attackHops <= full.count, !bank.isEmpty else { return nil }
+        var attack = [Float](), decay = [Float]()
+        for b in bank.indices {
+            let a = mean(bank[b], start, start + attackHops)
+            let t = tailFrom < tailTo && tailTo <= bank[b].count ? mean(bank[b], tailFrom, tailTo) : a * 0.1
+            attack.append(log(a + 1e-6))
+            decay.append(log(t + 1e-6) - log(a + 1e-6))
+        }
+        let average = attack.reduce(0, +) / Float(attack.count)
+        return attack.map { $0 - average } + decay.map { $0 * 0.5 }
+    }
+
+    private func mean(_ x: [Float], _ from: Int, _ to: Int) -> Float {
+        guard from < to, from >= 0, to <= x.count else { return 0 }
+        var s: Float = 0
+        for i in from..<to { s += x[i] }
+        return s / Float(to - from)
+    }
+
+    /// The strongest onset within `within` frames of `frame` (for teaching from the playhead).
+    public func onsetNear(frame: Int64, within: Int64) -> Int64? {
+        let count = full.count
+        guard count > 12 else { return nil }
+        let center = Int(frame) / Self.hopSize
+        let span = max(1, Int(within) / Self.hopSize)
+        let lo = max(4, center - span), hi = min(count - 2, center + span)
+        guard lo < hi else { return nil }
+        let r = rise(of: full, window: 4, lag: 3)
+        var best = lo
+        for h in lo...hi where r[h] > r[best] { best = h }
+        guard r[best] > 0 else { return nil }
+        let k = onsetHop(from: max(0, best - 10), to: min(count - 1, best + 2))
+        return Int64(k * Self.hopSize)
+    }
+
+    private func classify(frame: Int64, candidates: [DrumInstrument], primary: DrumInstrument?,
+                          calibration: TriggerCalibration) -> DrumInstrument? {
+        let taught = candidates.filter { calibration.isTaught($0) }
+        guard !taught.isEmpty, let f = features(at: frame) else { return primary }
+        var best: DrumInstrument?
+        var bestDistance = Float.greatestFiniteMagnitude
+        for c in taught {
+            guard let centroid = calibration.centroid(c), centroid.count == f.count else { continue }
+            var d: Float = 0
+            for i in f.indices { let e = f[i] - centroid[i]; d += e * e }
+            d = d.squareRoot()
+            if d < bestDistance { bestDistance = d; best = c }
+        }
+        if let primary, !calibration.isTaught(primary), bestDistance > Self.rejectDistance { return primary }
+        return best ?? primary
+    }
+
+    // MARK: Hits
+
+    /// Kick or snare from its own detector, unlabelled (kept for the untaught case and the tests).
+    public func hits(for instrument: DrumInstrument, sensitivity: Float) -> [DetectedHit] {
+        switch instrument {
+        case .kick:
+            return onsets(band: low, window: 16, lag: 6, sensitivity: sensitivity)
+                .map { DetectedHit(instrument: .kick, frame: $0.frame, velocity: $0.velocity) }
+        case .snare:
+            return onsets(band: high, window: 4, lag: 3, sensitivity: sensitivity)
+                .map { DetectedHit(instrument: .snare, frame: $0.frame, velocity: $0.velocity) }
+        default:
+            return []
+        }
+    }
+
+    /// Hits of every active drum, labelled with the calibration, in time order.
+    public func hits(settings: TriggerSettings, calibration: TriggerCalibration = TriggerCalibration()) -> [DetectedHit] {
+        let allToms = DrumInstrument.toms, allCymbals = DrumInstrument.cymbals
+        struct Detector {
+            let band: [Float]; let window: Int; let lag: Int; let sensitivity: Float
+            let candidates: [DrumInstrument]; let primary: DrumInstrument?
+        }
+        var detectors = [
+            Detector(band: low, window: 16, lag: 6, sensitivity: settings[.kick].sensitivity,
+                     candidates: [.kick] + allToms, primary: .kick),
+            Detector(band: high, window: 4, lag: 3, sensitivity: settings[.snare].sensitivity,
+                     candidates: [.snare] + allToms + allCymbals, primary: .snare)
+        ]
+        if allToms.contains(where: { calibration.isTaught($0) }) {
+            detectors.append(Detector(band: sum([1, 2, 3]), window: 8, lag: 4, sensitivity: settings.tomsSensitivity,
+                                      candidates: [.kick, .snare] + allToms, primary: nil))
+        }
+        if allCymbals.contains(where: { calibration.isTaught($0) }) {
+            detectors.append(Detector(band: sum([6, 7]), window: 4, lag: 3, sensitivity: settings.cymbalsSensitivity,
+                                      candidates: [.snare] + allCymbals, primary: nil))
+        }
+
+        var all: [DetectedHit] = []
+        for d in detectors {
+            for onset in onsets(band: d.band, window: d.window, lag: d.lag, sensitivity: d.sensitivity) {
+                guard let label = classify(frame: onset.frame, candidates: d.candidates, primary: d.primary,
+                                           calibration: calibration),
+                      settings.isActive(label) else { continue }
+                all.append(DetectedHit(instrument: label, frame: onset.frame, velocity: onset.velocity))
+            }
+        }
+        // Several detectors can find the same hit: keep one per drum within 30 ms.
+        all.sort { $0.frame < $1.frame }
+        let minGap = Int64(0.03 * sampleRate)
+        var lastKept: [DrumInstrument: Int64] = [:]
+        var result: [DetectedHit] = []
+        for hit in all {
+            if let previous = lastKept[hit.instrument], hit.frame - previous < minGap { continue }
+            lastKept[hit.instrument] = hit.frame
+            result.append(hit)
         }
         return result
     }
@@ -225,41 +455,76 @@ public struct HitAnalysis: Sendable {
 /// Simple synthesized drum sounds (no downloads or licensing). Deterministic.
 public enum SampleBank {
     public static func sample(_ instrument: DrumInstrument, sampleRate: Double) -> [Float] {
-        var seed: UInt32 = instrument == .kick ? 0x1234 : 0x5678
+        var seed = UInt32(0x1234 + 0x101 * (DrumInstrument.allCases.firstIndex(of: instrument) ?? 0))
         func noise() -> Float {
             seed = seed &* 1_664_525 &+ 1_013_904_223
             return Float(seed) / Float(UInt32.max) * 2 - 1
         }
+        func make(_ seconds: Double, _ value: (Double) -> Double) -> [Float] {
+            let n = Int(seconds * sampleRate)
+            var out = [Float](repeating: 0, count: n)
+            for i in 0..<n { out[i] = Float(value(Double(i) / sampleRate)) }
+            return out
+        }
+        /// Pitched drum: frequency glides from `from` to `to`, amplitude decays with `decay`.
+        func pitched(_ seconds: Double, from: Double, to: Double, glide: Double, decay: Double, click: Double) -> [Float] {
+            var phase = 0.0
+            return make(seconds) { t in
+                let f = to + (from - to) * exp(-t / glide)
+                phase += 2 * Double.pi * f / sampleRate
+                var v = sin(phase) * exp(-t / decay)
+                if t < 0.004 { v += Double(noise()) * click * exp(-t / 0.001) }
+                return v
+            }
+        }
+        /// Bright noise (second difference of white noise) with metallic partials.
+        func metal(_ seconds: Double, noiseLevel: Double, noiseDecay: Double, partials: [Double],
+                   partialLevel: Double, partialDecay: Double, ping: Double) -> [Float] {
+            var p1: Float = 0, p2: Float = 0
+            return make(seconds) { t in
+                let w = noise()
+                let bright = Double(w - 2 * p1 + p2) / 4
+                p2 = p1; p1 = w
+                var v = bright * noiseLevel * exp(-t / noiseDecay) + bright * ping * exp(-t / 0.01)
+                for f in partials { v += sin(2 * Double.pi * f * t) * partialLevel * exp(-t / partialDecay) }
+                return v
+            }
+        }
+
         var out: [Float]
         switch instrument {
         case .kick:
-            let n = Int(0.45 * sampleRate)
-            out = [Float](repeating: 0, count: n)
-            var phase = 0.0
-            for i in 0..<n {
-                let t = Double(i) / sampleRate
-                let f = 45 + 75 * exp(-t / 0.03)
-                phase += 2 * Double.pi * f / sampleRate
-                var v = sin(phase) * exp(-t / 0.18)
-                if t < 0.004 { v += Double(noise()) * 0.15 * exp(-t / 0.001) }
-                out[i] = Float(v)
-            }
+            out = pitched(0.45, from: 120, to: 45, glide: 0.03, decay: 0.18, click: 0.15)
         case .snare:
-            let n = Int(0.3 * sampleRate)
-            out = [Float](repeating: 0, count: n)
             var previous: Float = 0
-            for i in 0..<n {
-                let t = Double(i) / sampleRate
+            out = make(0.3) { t in
                 let white = noise()
                 let bright = white - previous   // first difference: tilts the noise toward the wires
                 previous = white
                 let body = 0.5 * sin(2 * Double.pi * 185 * t) * exp(-t / 0.06)
                     + 0.3 * sin(2 * Double.pi * 330 * t) * exp(-t / 0.04)
-                out[i] = Float(body) + 0.7 * bright * Float(exp(-t / 0.11))
+                return body + 0.7 * Double(bright) * exp(-t / 0.11)
             }
+        case .tom1: out = pitched(0.7, from: 230, to: 190, glide: 0.05, decay: 0.18, click: 0.1)
+        case .tom2: out = pitched(0.7, from: 180, to: 150, glide: 0.05, decay: 0.22, click: 0.1)
+        case .tom3: out = pitched(0.8, from: 140, to: 115, glide: 0.06, decay: 0.27, click: 0.1)
+        case .tom4: out = pitched(0.9, from: 105, to: 85, glide: 0.06, decay: 0.32, click: 0.1)
+        case .crash:
+            out = metal(2.0, noiseLevel: 0.6, noiseDecay: 0.6, partials: [3200, 4570, 5810, 7230],
+                        partialLevel: 0.06, partialDecay: 0.8, ping: 0.4)
+        case .ride1:
+            out = metal(1.5, noiseLevel: 0.08, noiseDecay: 0.7, partials: [2840, 4120, 5390, 6510],
+                        partialLevel: 0.2, partialDecay: 0.5, ping: 0.3)
+        case .ride2:
+            out = metal(1.5, noiseLevel: 0.08, noiseDecay: 0.7, partials: [2560, 3710, 4850, 5860],
+                        partialLevel: 0.2, partialDecay: 0.45, ping: 0.3)
+        case .hihat:
+            out = metal(0.15, noiseLevel: 1.0, noiseDecay: 0.025, partials: [],
+                        partialLevel: 0, partialDecay: 1, ping: 0.2)
         }
         let peak = out.map { abs($0) }.max() ?? 1
-        if peak > 0 { for i in out.indices { out[i] *= 0.9 / peak } }
+        let target: Float = instrument.group == .cymbals ? 0.7 : 0.9
+        if peak > 0 { for i in out.indices { out[i] *= target / peak } }
         return out
     }
 }
@@ -280,11 +545,14 @@ public struct SampleLayer: Sendable {
 
     public init(hits: [DetectedHit], settings: TriggerSettings, sampleRate: Double) {
         let instruments = DrumInstrument.allCases
-        samples = instruments.map { SampleBank.sample($0, sampleRate: sampleRate) }
+        let used = Set(hits.map(\.instrument))
+        // Only synthesize the sounds that are actually used.
+        samples = instruments.map { used.contains($0) ? SampleBank.sample($0, sampleRate: sampleRate) : [] }
         maxLength = samples.map(\.count).max() ?? 0
         events = hits.compactMap { hit in
             let channel = settings[hit.instrument]
-            guard channel.enabled, channel.blend > 0, let index = instruments.firstIndex(of: hit.instrument) else { return nil }
+            guard settings.isActive(hit.instrument), channel.blend > 0,
+                  let index = instruments.firstIndex(of: hit.instrument) else { return nil }
             return Event(frame: hit.frame, sampleIndex: index, gain: channel.blend / 100 * hit.velocity)
         }
         .sorted { $0.frame < $1.frame }
@@ -321,3 +589,5 @@ public struct SampleLayer: Sendable {
 
 // 2026-11-28 — Claude (Claude Code), owner-approved ("let's go to the next phase"): new file for
 // milestone 1B, first slice (room-mic kick/snare detection, built-in samples, sample layer).
+// 2026-11-28 — Claude (Claude Code), owner-approved ("do all the triggers"): 1C — ten drums, tom and
+// cymbal groups, octave-band fingerprints with owner teaching (calibration), extra detectors, new samples.

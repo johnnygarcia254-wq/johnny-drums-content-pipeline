@@ -219,7 +219,7 @@ struct ContentView: View {
     private var hitMarks: [HitMark] {
         guard let audio = model.extracted, audio.durationSeconds > 0, !model.settings.processingBypassed else { return [] }
         let totalFrames = audio.durationSeconds * audio.sampleRate
-        return model.hits.map { HitMark(fraction: Double($0.frame) / totalFrames, isKick: $0.instrument == .kick) }
+        return model.hits.map { HitMark(fraction: Double($0.frame) / totalFrames, isLow: $0.instrument == .kick || $0.instrument.group == .toms) }
     }
 
     /// Exports, then measures sync straight away so the result is ready on the Sync panel.
@@ -255,3 +255,4 @@ struct ContentView: View {
 // 2026-11-27 — Claude (Claude Code), owner-approved: v0.4 shortens the video area (318 → 270 pt) so
 // the panel shows more, and measures sync automatically after each export.
 // 2026-11-28 — Claude (Claude Code), owner-approved: added the Triggers tool (1B) and hit marks on the timeline.
+// 2026-11-28 — Claude (Claude Code), owner-approved: timeline ticks put kick and toms low, snare and cymbals high.

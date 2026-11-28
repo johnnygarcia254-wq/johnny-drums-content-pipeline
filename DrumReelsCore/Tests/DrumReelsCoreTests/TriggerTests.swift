@@ -36,13 +36,13 @@ final class TriggerTests: XCTestCase {
         for (hit, t) in zip(s, snares) { XCTAssertEqual(Double(hit.frame) / rate, t, accuracy: 0.002, "snare at \(t)") }
 
         var settings = TriggerSettings()
-        settings.snare.enabled = false
+        settings[.snare].enabled = false
         XCTAssertEqual(analysis.hits(settings: settings).count, kicks.count, "disabled snare must give no snare hits")
     }
 
     func testSampleLayerPlacesSampleAtItsFrameAcrossBlocks() {
         var settings = TriggerSettings()
-        settings.kick.blend = 100
+        settings[.kick].blend = 100
         let layer = SampleLayer(hits: [DetectedHit(instrument: .kick, frame: 1000, velocity: 1)],
                                 settings: settings, sampleRate: rate)
         let kick = SampleBank.sample(.kick, sampleRate: rate)
@@ -61,7 +61,53 @@ final class TriggerTests: XCTestCase {
         }
         XCTAssertEqual(out[1000 + kick.count], 0)
     }
+
+    /// Teach one example of each drum, then check that later hits are found and labelled.
+    /// Synthetic sounds repeat exactly, so this checks the mechanism, not real-world accuracy.
+    func testTaughtDrumsAreFoundAndLabelled() {
+        let plan: [(Double, DrumInstrument)] = [
+            (0.5, .kick), (1.0, .snare), (1.5, .tom1), (2.0, .tom2), (2.5, .tom3), (3.0, .tom4),
+            (3.5, .hihat), (4.0, .crash), (6.0, .ride1), (7.5, .ride2),
+            (9.0, .kick), (9.5, .snare), (10.0, .tom1), (10.5, .tom2), (11.0, .tom3), (11.5, .tom4),
+            (12.0, .hihat), (12.5, .crash), (14.5, .ride1), (16.0, .ride2)
+        ]
+        var x = makeTake(kicks: [], snares: [], duration: 17.6)
+        var sounds: [DrumInstrument: [Float]] = [:]
+        for (t, instrument) in plan {
+            let sound = sounds[instrument] ?? SampleBank.sample(instrument, sampleRate: rate)
+            sounds[instrument] = sound
+            let start = Int(t * rate)
+            for j in 0..<sound.count where start + j < x.count { x[start + j] += sound[j] }
+        }
+        let analysis = HitAnalysis(mono: x, sampleRate: rate)
+
+        var calibration = TriggerCalibration()
+        for (t, instrument) in plan.prefix(10) {
+            // Teach the way the app does: from a playhead 60 ms after the hit.
+            let onset = analysis.onsetNear(frame: Int64((t + 0.06) * rate), within: Int64(0.15 * rate))
+            XCTAssertNotNil(onset, "no onset found near \(t)")
+            if let onset {
+                XCTAssertEqual(Double(onset) / rate, t, accuracy: 0.002, "teaching onset for \(instrument)")
+                if let f = analysis.features(at: onset) { calibration.add(f, for: instrument) }
+            }
+        }
+        XCTAssertTrue(DrumInstrument.allCases.allSatisfy { calibration.isTaught($0) })
+
+        let hits = analysis.hits(settings: TriggerSettings(), calibration: calibration)
+        for (t, instrument) in plan.suffix(10) {
+            let near = hits.filter { abs(Double($0.frame) / rate - t) < 0.002 }
+            XCTAssertTrue(near.contains { $0.instrument == instrument },
+                          "expected \(instrument) at \(t), found \(near.map(\.instrument))")
+        }
+
+        var settings = TriggerSettings()
+        settings.cymbalsEnabled = false
+        let noCymbals = analysis.hits(settings: settings, calibration: calibration)
+        XCTAssertFalse(noCymbals.contains { $0.instrument.group == .cymbals }, "cymbal group switch must silence all cymbals")
+    }
 }
 
 // 2026-11-28 — Claude (Claude Code), owner-approved: new tests for milestone 1B (detection timing on
 // synthetic hits, sample placement across render blocks).
+// 2026-11-28 — Claude (Claude Code), owner-approved: 1C test (teach from the playhead, label all ten drums,
+// group switch); settings use the per-drum subscript.
