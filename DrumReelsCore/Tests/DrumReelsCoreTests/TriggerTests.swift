@@ -40,6 +40,31 @@ final class TriggerTests: XCTestCase {
         XCTAssertEqual(analysis.hits(settings: settings).count, kicks.count, "disabled snare must give no snare hits")
     }
 
+    /// Retuning a stem to the same band must change nothing; a clean synthetic take must stand out clearly.
+    func testDetectionStemRetuningAndSeparation() {
+        let kicks = [0.5, 1.5, 2.5, 3.5, 4.5]
+        let snares = [1.0, 2.0, 3.0, 4.0, 5.0]
+        let mono = makeTake(kicks: kicks, snares: snares, duration: 6)
+        let analysis = HitAnalysis(mono: mono, sampleRate: rate)
+        XCTAssertEqual(analysis.detectionBand(for: .kick), DrumInstrument.kick.defaultDetectionBand)
+
+        for instrument in [DrumInstrument.kick, .snare] {
+            let band = instrument.defaultDetectionBand
+            let levels = HitAnalysis.stemLevels(mono: mono, sampleRate: rate, band: band)
+            let retuned = analysis.replacingStem(instrument, band: band, levels: levels)
+            XCTAssertEqual(retuned.hits(for: instrument, sensitivity: 50), analysis.hits(for: instrument, sensitivity: 50),
+                           "same band must give the same \(instrument) hits")
+            let db = analysis.separationDB(for: instrument, sensitivity: 50) ?? 0
+            XCTAssertGreaterThan(db, 10, "\(instrument) hits should stand out clearly on synthetic material")
+        }
+
+        // A snare stem moved to the body (150–400 Hz) is a different stem: the band is recorded.
+        let body = DetectionBand(low: 150, high: 400)
+        let moved = analysis.replacingStem(.snare, band: body,
+                                           levels: HitAnalysis.stemLevels(mono: mono, sampleRate: rate, band: body))
+        XCTAssertEqual(moved.detectionBand(for: .snare), body)
+    }
+
     func testSampleLayerPlacesSampleAtItsFrameAcrossBlocks() {
         var settings = TriggerSettings()
         settings[.kick].blend = 100
@@ -111,3 +136,4 @@ final class TriggerTests: XCTestCase {
 // synthetic hits, sample placement across render blocks).
 // 2026-11-28 — Claude (Claude Code), owner-approved: 1C test (teach from the playhead, label all ten drums,
 // group switch); settings use the per-drum subscript.
+// 2026-11-28 — Claude (Claude Code), owner-approved: test for retuning kick/snare detection stems and the separation measure.

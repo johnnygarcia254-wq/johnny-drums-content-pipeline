@@ -33,8 +33,8 @@ targets:
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         # AltStore refuses an app whose Info.plist has no version.
-        MARKETING_VERSION: "0.6"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.7"
+        CURRENT_PROJECT_VERSION: "7"
 
 # 2026-11-27 — Claude (Claude Code), owner-approved: added MARKETING_VERSION and
 # CURRENT_PROJECT_VERSION (the first build had no version and AltStore rejected it).
@@ -42,3 +42,4 @@ targets:
 # 2026-11-27 — Claude (Claude Code), owner-approved: version 0.4 (4) for the Save to Photos and sync-window fixes.
 # 2026-11-28 — Claude (Claude Code), owner-approved: version 0.5 (5) for the first 1B trigger build.
 # 2026-11-28 — Claude (Claude Code), owner-approved: version 0.6 (6) for all ten triggers (1C).
+# 2026-11-28 — Claude (Claude Code), owner-approved: version 0.7 (7) for kick/snare detection filters.

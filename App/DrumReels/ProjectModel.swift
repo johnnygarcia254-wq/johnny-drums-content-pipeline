@@ -37,10 +37,50 @@ final class ProjectModel {
     }
     /// Kick/snare triggers (milestone 1B). Changing them re-picks hits (fast) and re-renders.
     var triggers = TriggerSettings() {
-        didSet { if triggers != oldValue { updateHits(); scheduleRender() } }
+        didSet {
+            guard triggers != oldValue else { return }
+            for instrument in [DrumInstrument.kick, .snare]
+            where triggers.detectionBand(for: instrument) != oldValue.detectionBand(for: instrument) {
+                restem(instrument)
+            }
+            updateHits()
+            scheduleRender()
+        }
     }
     private(set) var hits: [DetectedHit] = []
     @ObservationIgnored private var hitAnalysis: HitAnalysis?
+    @ObservationIgnored private var restemTasks: [DrumInstrument: Task<Void, Never>] = [:]
+    /// True while a retuned kick or snare detection stem is being rebuilt.
+    private(set) var isRetuning = false
+
+    /// Rebuilds one hidden detection stem after its filter changed (debounced; the stem is never heard).
+    private func restem(_ instrument: DrumInstrument) {
+        restemTasks[instrument]?.cancel()
+        guard let audio = extracted else { return }
+        let url = audio.fileURL
+        let band = triggers.detectionBand(for: instrument)
+        isRetuning = true
+        restemTasks[instrument] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let levels = try? await Task.detached(priority: .userInitiated) {
+                try HitAnalysis.stemLevels(fileURL: url, band: band)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            if let levels, let analysis = self.hitAnalysis {
+                self.hitAnalysis = analysis.replacingStem(instrument, band: band, levels: levels)
+                self.updateHits()
+                self.scheduleRender()
+            }
+            self.restemTasks[instrument] = nil
+            self.isRetuning = !self.restemTasks.isEmpty
+        }
+    }
+
+    /// How far the kick or snare hits stand out in their detection stem, in dB (nil if no hits).
+    func separationDB(_ instrument: DrumInstrument) -> Float? {
+        hitAnalysis?.separationDB(for: instrument, sensitivity: triggers[instrument].sensitivity)
+    }
     /// Taught drum sounds (1C). Saved on the phone and reused for every take.
     private(set) var calibration = ProjectModel.loadCalibration() {
         didSet {
@@ -112,8 +152,10 @@ final class ProjectModel {
             let audio = try await AudioExtractor.extract(from: project.originalURL, to: project.extractedAudioURL)
             extracted = audio
             let audioURL = audio.fileURL
+            let kickBand = triggers.detectionBand(for: .kick)
+            let snareBand = triggers.detectionBand(for: .snare)
             hitAnalysis = try await Task.detached(priority: .userInitiated) {
-                try HitAnalysis.analyze(fileURL: audioURL)
+                try HitAnalysis.analyze(fileURL: audioURL, kickBand: kickBand, snareBand: snareBand)
             }.value
             updateHits()
             await renderNow()
@@ -244,3 +286,5 @@ private extension ProjectModel.Phase {
 // re-picked when trigger settings change, sample layer passed to the render (off when bypassed).
 // 2026-11-28 — Claude (Claude Code), owner-approved: 1C — saved drum calibration with teach/forget;
 // hits are labelled with it.
+// 2026-11-28 — Claude (Claude Code), owner-approved: kick/snare detection filters — retuned stems are
+// rebuilt in the background (debounced), and separationDB reports how far hits stand out.

@@ -38,6 +38,27 @@ public enum DrumInstrument: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public static let toms: [DrumInstrument] = [.tom1, .tom2, .tom3, .tom4]
     public static let cymbals: [DrumInstrument] = [.crash, .ride1, .ride2, .hihat]
+
+    /// Default hidden detection stem: kick = low-pass 100 Hz, snare = high-pass 1.5 kHz (the wires).
+    public var defaultDetectionBand: DetectionBand {
+        switch self {
+        case .kick: return DetectionBand(low: 20, high: 100)
+        case .snare: return DetectionBand(low: 1500, high: 16000)
+        default: return DetectionBand(low: 20, high: 16000)
+        }
+    }
+}
+
+/// The pass band of a hidden detection stem, in Hz. A low edge at or below 25 Hz means no high-pass;
+/// a high edge at or above 15 kHz means no low-pass. The stem is never played; it only finds hits.
+public struct DetectionBand: Codable, Equatable, Sendable {
+    public var low: Float
+    public var high: Float
+
+    public init(low: Float, high: Float) {
+        self.low = low
+        self.high = high
+    }
 }
 
 public struct DetectedHit: Sendable, Equatable {
@@ -60,6 +81,9 @@ public struct TriggerChannelSettings: Codable, Equatable, Sendable {
     public var sensitivity: Float = 50
     /// 0...100. Sample level added on top of the room mic.
     public var blend: Float = 50
+    /// Kick and snare only: owner-tuned detection stem edges in Hz (nil = the drum's default).
+    public var detectionLow: Float?
+    public var detectionHigh: Float?
 
     public init() {}
 }
@@ -77,6 +101,12 @@ public struct TriggerSettings: Codable, Equatable, Sendable {
     public subscript(_ instrument: DrumInstrument) -> TriggerChannelSettings {
         get { channels[instrument] ?? TriggerChannelSettings() }
         set { channels[instrument] = newValue }
+    }
+
+    /// The detection stem band in use for `instrument` (owner-tuned edges, else the default).
+    public func detectionBand(for instrument: DrumInstrument) -> DetectionBand {
+        let d = instrument.defaultDetectionBand
+        return DetectionBand(low: self[instrument].detectionLow ?? d.low, high: self[instrument].detectionHigh ?? d.high)
     }
 
     /// On, and its group (toms or cymbals) is on.
@@ -144,13 +174,39 @@ struct Biquad {
     }
 }
 
-/// Per-hop RMS of the full signal, a low band (< 100 Hz), a high band (> 1.5 kHz) and an
-/// 8-band octave bank (60 Hz … 8 kHz) used for fingerprints and the tom/cymbal detectors.
+/// A hidden detection stem filter: two high-pass stages at `low` and two low-pass stages at `high`
+/// (each skipped when its edge is effectively off).
+struct StemFilter {
+    var stages: [Biquad]
+
+    init(band: DetectionBand, sampleRate: Double) {
+        var s: [Biquad] = []
+        if band.low > 25 {
+            let hp = Biquad.make(.highpass, frequency: Double(band.low), sampleRate: sampleRate)
+            s += [hp, hp]
+        }
+        if band.high < 15000 {
+            let lp = Biquad.make(.lowpass, frequency: Double(band.high), sampleRate: sampleRate)
+            s += [lp, lp]
+        }
+        stages = s
+    }
+
+    mutating func process(_ x: Float) -> Float {
+        var y = x
+        for i in stages.indices { y = stages[i].process(y) }
+        return y
+    }
+}
+
+/// Per-hop RMS of the full signal, the kick and snare detection stems, and an 8-band octave bank
+/// (60 Hz … 8 kHz) used for fingerprints and the tom/cymbal detectors.
 struct BandAccumulator {
     static let bankCenters: [Double] = [60, 120, 250, 500, 1000, 2000, 4000, 8000]
 
     let sampleRate: Double
-    var lp1: Biquad, lp2: Biquad, hp1: Biquad, hp2: Biquad
+    let kickBand: DetectionBand, snareBand: DetectionBand
+    var kickFilter: StemFilter, snareFilter: StemFilter
     var bankFilters: [Biquad]
     var sumFull: Float = 0, sumLow: Float = 0, sumHigh: Float = 0
     var bankSums: [Float]
@@ -158,20 +214,22 @@ struct BandAccumulator {
     var full: [Float] = [], low: [Float] = [], high: [Float] = []
     var bank: [[Float]]
 
-    init(sampleRate: Double) {
+    init(sampleRate: Double,
+         kickBand: DetectionBand = DrumInstrument.kick.defaultDetectionBand,
+         snareBand: DetectionBand = DrumInstrument.snare.defaultDetectionBand) {
         self.sampleRate = sampleRate
-        lp1 = Biquad.make(.lowpass, frequency: 100, sampleRate: sampleRate)
-        lp2 = lp1
-        hp1 = Biquad.make(.highpass, frequency: 1500, sampleRate: sampleRate)
-        hp2 = hp1
+        self.kickBand = kickBand
+        self.snareBand = snareBand
+        kickFilter = StemFilter(band: kickBand, sampleRate: sampleRate)
+        snareFilter = StemFilter(band: snareBand, sampleRate: sampleRate)
         bankFilters = Self.bankCenters.map { Biquad.make(.bandpass, frequency: $0, sampleRate: sampleRate, q: 1.41) }
         bankSums = [Float](repeating: 0, count: Self.bankCenters.count)
         bank = [[Float]](repeating: [], count: Self.bankCenters.count)
     }
 
     mutating func feed(_ x: Float) {
-        let l = lp2.process(lp1.process(x))
-        let h = hp2.process(hp1.process(x))
+        let l = kickFilter.process(x)
+        let h = snareFilter.process(x)
         sumFull += x * x; sumLow += l * l; sumHigh += h * h
         for b in 0..<bankFilters.count {
             let y = bankFilters[b].process(x)
@@ -192,7 +250,30 @@ struct BandAccumulator {
     }
 
     func finish() -> HitAnalysis {
-        HitAnalysis(sampleRate: sampleRate, full: full, low: low, high: high, bank: bank)
+        HitAnalysis(sampleRate: sampleRate, full: full, low: low, high: high, bank: bank,
+                    kickBand: kickBand, snareBand: snareBand)
+    }
+}
+
+/// Per-hop RMS of one detection stem only (used when the owner retunes a kick or snare filter).
+struct StemAccumulator {
+    var filter: StemFilter
+    var sum: Float = 0
+    var count = 0
+    var levels: [Float] = []
+
+    init(band: DetectionBand, sampleRate: Double) {
+        filter = StemFilter(band: band, sampleRate: sampleRate)
+    }
+
+    mutating func feed(_ x: Float) {
+        let y = filter.process(x)
+        sum += y * y
+        count += 1
+        if count == HitAnalysis.hopSize {
+            levels.append((sum / Float(HitAnalysis.hopSize)).squareRoot())
+            sum = 0; count = 0
+        }
     }
 }
 
@@ -218,16 +299,23 @@ public struct HitAnalysis: Sendable {
 
     public let sampleRate: Double
     let full: [Float]
-    let low: [Float]
-    let high: [Float]
+    /// Kick detection stem (per-hop level) and the band it was made with.
+    private(set) var low: [Float]
+    private(set) var kickBand: DetectionBand
+    /// Snare detection stem (per-hop level) and the band it was made with.
+    private(set) var high: [Float]
+    private(set) var snareBand: DetectionBand
     let bank: [[Float]]
 
-    init(sampleRate: Double, full: [Float], low: [Float], high: [Float], bank: [[Float]]) {
+    init(sampleRate: Double, full: [Float], low: [Float], high: [Float], bank: [[Float]],
+         kickBand: DetectionBand, snareBand: DetectionBand) {
         self.sampleRate = sampleRate
         self.full = full
         self.low = low
         self.high = high
         self.bank = bank
+        self.kickBand = kickBand
+        self.snareBand = snareBand
     }
 
     public init(mono: [Float], sampleRate: Double) {
@@ -236,15 +324,14 @@ public struct HitAnalysis: Sendable {
         self = acc.finish()
     }
 
-    /// Reads an audio file (any channel count; channels are averaged) and builds the envelopes.
-    public static func analyze(fileURL: URL) throws -> HitAnalysis {
+    /// Feeds an audio file (any channel count; channels are averaged) to `feed`, sample by sample.
+    private static func readMono(_ fileURL: URL, _ feed: (Float) -> Void) throws -> Double {
         let file = try AVAudioFile(forReading: fileURL)
         let format = file.processingFormat
         let capacity: AVAudioFrameCount = 8192
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
             throw PipelineError.renderFailed("hit analysis buffer")
         }
-        var acc = BandAccumulator(sampleRate: format.sampleRate)
         let channels = Int(format.channelCount)
         while file.framePosition < file.length {
             try file.read(into: buffer, frameCount: capacity)
@@ -254,10 +341,74 @@ public struct HitAnalysis: Sendable {
             for i in 0..<n {
                 var sum: Float = 0
                 for c in 0..<channels { sum += data[c][i] }
-                acc.feed(sum / Float(channels))
+                feed(sum / Float(channels))
             }
         }
+        return format.sampleRate
+    }
+
+    /// Reads an audio file and builds all envelopes, with the given kick and snare detection stems.
+    public static func analyze(fileURL: URL,
+                               kickBand: DetectionBand = DrumInstrument.kick.defaultDetectionBand,
+                               snareBand: DetectionBand = DrumInstrument.snare.defaultDetectionBand) throws -> HitAnalysis {
+        let rate = try AVAudioFile(forReading: fileURL).processingFormat.sampleRate
+        var acc = BandAccumulator(sampleRate: rate, kickBand: kickBand, snareBand: snareBand)
+        _ = try readMono(fileURL) { acc.feed($0) }
         return acc.finish()
+    }
+
+    /// One detection stem's per-hop level, for retuning a kick or snare filter without a full re-analysis.
+    public static func stemLevels(fileURL: URL, band: DetectionBand) throws -> [Float] {
+        let rate = try AVAudioFile(forReading: fileURL).processingFormat.sampleRate
+        var acc = StemAccumulator(band: band, sampleRate: rate)
+        _ = try readMono(fileURL) { acc.feed($0) }
+        return acc.levels
+    }
+
+    public static func stemLevels(mono: [Float], sampleRate: Double, band: DetectionBand) -> [Float] {
+        var acc = StemAccumulator(band: band, sampleRate: sampleRate)
+        for x in mono { acc.feed(x) }
+        return acc.levels
+    }
+
+    /// The band the kick or snare stem was made with.
+    public func detectionBand(for instrument: DrumInstrument) -> DetectionBand? {
+        switch instrument {
+        case .kick: return kickBand
+        case .snare: return snareBand
+        default: return nil
+        }
+    }
+
+    /// A copy with the kick or snare detection stem replaced (levels from `stemLevels`).
+    public func replacingStem(_ instrument: DrumInstrument, band: DetectionBand, levels: [Float]) -> HitAnalysis {
+        guard levels.count == full.count else { return self }
+        var copy = self
+        switch instrument {
+        case .kick: copy.low = levels; copy.kickBand = band
+        case .snare: copy.high = levels; copy.snareBand = band
+        default: break
+        }
+        return copy
+    }
+
+    /// How far the kick or snare hits stand out in their detection stem, in dB: the average rise at
+    /// the detected hits over the median rise of the whole stem. Higher means a cleaner stem.
+    public func separationDB(for instrument: DrumInstrument, sensitivity: Float) -> Float? {
+        let band: [Float], window: Int, lag: Int
+        switch instrument {
+        case .kick: band = low; window = 16; lag = 6
+        case .snare: band = high; window = 4; lag = 3
+        default: return nil
+        }
+        let found = onsets(band: band, window: window, lag: lag, sensitivity: sensitivity)
+        guard !found.isEmpty else { return nil }
+        let positive = rise(of: band, window: window, lag: lag).filter { $0 > 0 }.sorted()
+        guard !positive.isEmpty else { return nil }
+        let median = positive[positive.count / 2]
+        let average = found.map(\.peakRise).reduce(0, +) / Float(found.count)
+        guard median > 0, average > 0 else { return nil }
+        return 20 * log10(average / median)
     }
 
     // MARK: Onsets
@@ -266,6 +417,8 @@ public struct HitAnalysis: Sendable {
         let hop: Int
         let frame: Int64
         let velocity: Float
+        /// The detector's rise at its peak (used for the separation measure).
+        let peakRise: Float
     }
 
     private func sum(_ bands: [Int]) -> [Float] {
@@ -323,7 +476,7 @@ public struct HitAnalysis: Sendable {
             let k = onsetHop(from: max(0, h - window - 6), to: min(count - 1, h + 2))
             let peak = band[h...min(count - 1, h + 6)].max() ?? 0
             let velocity = min(1, max(0.2, (peak / max(loudest, 1e-9)).squareRoot()))
-            result.append(Onset(hop: k, frame: Int64(k * Self.hopSize), velocity: velocity))
+            result.append(Onset(hop: k, frame: Int64(k * Self.hopSize), velocity: velocity, peakRise: r[h]))
         }
         return result
     }
@@ -591,3 +744,5 @@ public struct SampleLayer: Sendable {
 // milestone 1B, first slice (room-mic kick/snare detection, built-in samples, sample layer).
 // 2026-11-28 — Claude (Claude Code), owner-approved ("do all the triggers"): 1C — ten drums, tom and
 // cymbal groups, octave-band fingerprints with owner teaching (calibration), extra detectors, new samples.
+// 2026-11-28 — Claude (Claude Code), owner-approved ("start off with just kick and snare"): owner-tunable
+// hidden detection stems for kick and snare (DetectionBand, StemFilter, stem retuning, separation in dB).

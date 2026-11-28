@@ -111,6 +111,37 @@ struct SliderRow: View {
     }
 }
 
+/// Label, red slider on a logarithmic frequency scale, and the value in Hz or kHz.
+struct FrequencyRow: View {
+    let label: String
+    @Binding var hertz: Float
+    let range: ClosedRange<Float>
+
+    var body: some View {
+        let logValue = Binding<Float>(get: { log10(max(hertz, 1)) }, set: { hertz = pow(10, $0) })
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.subheadline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(width: 84, alignment: .leading)
+            Slider(value: logValue, in: log10(range.lowerBound)...log10(range.upperBound))
+                .tint(Theme.redBright)
+                .accessibilityLabel(label)
+                .accessibilityValue(text)
+            Text(text)
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(Theme.muted)
+                .frame(width: 66, alignment: .trailing)
+        }
+        .frame(minHeight: 44)
+    }
+
+    private var text: String {
+        hertz >= 1000 ? String(format: "%.1f kHz", hertz / 1000) : String(format: "%.0f Hz", hertz)
+    }
+}
+
 /// Label and red switch.
 struct ToggleRow: View {
     let label: String
@@ -126,3 +157,4 @@ struct ToggleRow: View {
 
 // 2026-11-27 — Claude (Claude Code), owner-approved: new file for the chosen interface look
 // (CapCut-style layout, black/bone, red accent, purple = original audio, green = reliable).
+// 2026-11-28 — Claude (Claude Code), owner-approved: FrequencyRow (log-scale Hz slider) for detection filters.

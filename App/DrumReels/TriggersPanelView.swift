@@ -153,8 +153,84 @@ struct TriggersPanel: View {
                     SliderRow(label: "Sensitivity", value: settings.sensitivity, range: 0...100, format: "%.0f %%")
                 }
                 SliderRow(label: "Blend", value: settings.blend, range: 0...100, format: "%.0f %%")
+                if instrument.group == .kickSnare {
+                    detectionFilter(instrument)
+                }
             }
             .disabled(!settings.wrappedValue.enabled)
+        }
+    }
+
+    /// Hidden detection stem for kick or snare: low and high cut, how far hits stand out, reset.
+    private func detectionFilter(_ instrument: DrumInstrument) -> some View {
+        let band = model.triggers.detectionBand(for: instrument)
+        let low = Binding<Float>(
+            get: { model.triggers.detectionBand(for: instrument).low },
+            set: { value in
+                let high = model.triggers.detectionBand(for: instrument).high
+                model.triggers[instrument].detectionLow = min(value, high / 1.25)
+            })
+        let high = Binding<Float>(
+            get: { model.triggers.detectionBand(for: instrument).high },
+            set: { value in
+                let low = model.triggers.detectionBand(for: instrument).low
+                model.triggers[instrument].detectionHigh = max(value, low * 1.25)
+            })
+        let separation = model.separationDB(instrument)
+        let isDefault = band == instrument.defaultDetectionBand
+        return DisclosureGroup {
+            VStack(alignment: .leading, spacing: 0) {
+                FrequencyRow(label: "Low cut", hertz: low, range: 20...8000)
+                FrequencyRow(label: "High cut", hertz: high, range: 60...16000)
+                HStack(spacing: 8) {
+                    Text(separation.map { String(format: "Hits stand out by %.0f dB", $0) } ?? "No hits found on this stem")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Theme.muted)
+                    if model.isRetuning { ProgressView().controlSize(.mini).tint(Theme.bone) }
+                    Spacer()
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Theme.surface)
+                        Capsule().fill(Theme.redBright)
+                            .frame(width: geo.size.width * CGFloat(min(max((separation ?? 0) / 40, 0), 1)))
+                    }
+                }
+                .frame(height: 6)
+                .padding(.vertical, 6)
+                .accessibilityHidden(true)
+                Text("This filtered copy is only used to find \(instrument.label.lowercased()) hits; it is never heard. Move the cuts to keep the \(instrument.label.lowercased()) and lose other drums, and watch the number go up.")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+                if !isDefault {
+                    Button {
+                        model.triggers[instrument].detectionLow = nil
+                        model.triggers[instrument].detectionHigh = nil
+                    } label: {
+                        Text("Reset filter").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(OutlineButtonStyle())
+                    .padding(.top, 6)
+                }
+            }
+            .padding(.top, 4)
+        } label: {
+            Text("Detection filter (not heard) · \(bandText(band))")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.bone)
+        }
+        .tint(Theme.muted)
+        .padding(.vertical, 4)
+    }
+
+    private func bandText(_ band: DetectionBand) -> String {
+        func hz(_ v: Float) -> String { v >= 1000 ? String(format: "%.1fk", v / 1000) : String(format: "%.0f", v) }
+        let lowOff = band.low <= 25, highOff = band.high >= 15000
+        switch (lowOff, highOff) {
+        case (true, true): return "full range"
+        case (true, false): return "below \(hz(band.high)) Hz"
+        case (false, true): return "above \(hz(band.low)) Hz"
+        case (false, false): return "\(hz(band.low))–\(hz(band.high)) Hz"
         }
     }
 }
@@ -162,3 +238,5 @@ struct TriggersPanel: View {
 // 2026-11-28 — Claude (Claude Code), owner-approved: new file for the 1B Triggers tool panel.
 // 2026-11-28 — Claude (Claude Code), owner-approved: 1C — Kick & Snare, Toms and Cymbals tabs, group switches
 // and sensitivity, Teach from the playhead, forget taught sounds.
+// 2026-11-28 — Claude (Claude Code), owner-approved: kick/snare "Detection filter (not heard)" section with
+// low/high cut, separation meter and reset.
