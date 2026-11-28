@@ -76,10 +76,17 @@ struct TransportBar: View {
 
 /// Three lanes (video, original audio in purple, processed audio in red) with a white playhead.
 /// Drag or tap anywhere on it to move through the take. The lanes are plain bars, not waveforms.
+/// One detected hit, as a position along the take (0...1).
+struct HitMark {
+    let fraction: Double
+    let isKick: Bool
+}
+
 struct TimelineStrip: View {
     let player: AVPlayer
     let hasTake: Bool
     let listenMode: ListenMode
+    var marks: [HitMark] = []
 
     private let inset: CGFloat = 12
 
@@ -95,6 +102,19 @@ struct TimelineStrip: View {
                         lane(hasTake ? Theme.surface : Theme.line, height: 30)
                         lane(hasTake ? Theme.purple.opacity(listenMode == .original ? 0.9 : 0.4) : Theme.line, height: 14)
                         lane(hasTake ? Theme.redBright.opacity(listenMode == .processed ? 0.9 : 0.4) : Theme.line, height: 14)
+                            .overlay {
+                                if !marks.isEmpty {
+                                    // Trigger hits: kick ticks in the lower half, snare ticks in the upper half.
+                                    Canvas { context, size in
+                                        for mark in marks {
+                                            let x = CGFloat(mark.fraction) * size.width
+                                            let rect = CGRect(x: x, y: mark.isKick ? size.height / 2 : 0,
+                                                              width: 1.5, height: size.height / 2)
+                                            context.fill(Path(rect), with: .color(.white.opacity(0.9)))
+                                        }
+                                    }
+                                }
+                            }
                     }
                     .padding(.vertical, 14)
                     .padding(.horizontal, inset)
@@ -132,3 +152,4 @@ struct TimelineStrip: View {
 
 // 2026-11-27 — Claude (Claude Code), owner-approved: new file for the CapCut-style layout
 // (own video surface, transport bar and seekable timeline).
+// 2026-11-28 — Claude (Claude Code), owner-approved: timeline shows trigger hit ticks (1B).

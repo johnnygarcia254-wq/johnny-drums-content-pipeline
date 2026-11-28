@@ -5,12 +5,14 @@ import DrumReelsCore
 /// Tools in the bottom bar. Only built features get a tool; Triggers, Mixer and Edit come later.
 enum Tool: String, CaseIterable, Identifiable {
     case kit = "Kit"
+    case triggers = "Triggers"
     case sync = "Sync"
     var id: Self { self }
 
     var icon: String {
         switch self {
         case .kit: return "slider.horizontal.3"
+        case .triggers: return "target"
         case .sync: return "waveform"
         }
     }
@@ -30,10 +32,12 @@ struct ContentView: View {
             topBar
             stage
             TransportBar(player: model.player, enabled: model.render != nil)
-            TimelineStrip(player: model.player, hasTake: model.render != nil, listenMode: model.listenMode)
+            TimelineStrip(player: model.player, hasTake: model.render != nil, listenMode: model.listenMode,
+                          marks: hitMarks)
             Group {
                 switch tool {
                 case .kit: KitPanel()
+                case .triggers: TriggersPanel()
                 case .sync: SyncPanel(onExport: export)
                 }
             }
@@ -211,6 +215,13 @@ struct ContentView: View {
 
     private var canExport: Bool { model.render != nil && !model.phase.isBusy }
 
+    /// Detected hits as positions along the take, for the timeline (none while bypassed).
+    private var hitMarks: [HitMark] {
+        guard let audio = model.extracted, audio.durationSeconds > 0, !model.settings.processingBypassed else { return [] }
+        let totalFrames = audio.durationSeconds * audio.sampleRate
+        return model.hits.map { HitMark(fraction: Double($0.frame) / totalFrames, isKick: $0.instrument == .kick) }
+    }
+
     /// Exports, then measures sync straight away so the result is ready on the Sync panel.
     private func export() {
         tool = .sync
@@ -243,3 +254,4 @@ struct ContentView: View {
 // Import, listen, processing, export, original check and sync measurement behave as before.
 // 2026-11-27 — Claude (Claude Code), owner-approved: v0.4 shortens the video area (318 → 270 pt) so
 // the panel shows more, and measures sync automatically after each export.
+// 2026-11-28 — Claude (Claude Code), owner-approved: added the Triggers tool (1B) and hit marks on the timeline.

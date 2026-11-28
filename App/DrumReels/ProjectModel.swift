@@ -35,6 +35,12 @@ final class ProjectModel {
     var settings = KitStripSettings() {
         didSet { if settings != oldValue { scheduleRender() } }
     }
+    /// Kick/snare triggers (milestone 1B). Changing them re-picks hits (fast) and re-renders.
+    var triggers = TriggerSettings() {
+        didSet { if triggers != oldValue { updateHits(); scheduleRender() } }
+    }
+    private(set) var hits: [DetectedHit] = []
+    @ObservationIgnored private var hitAnalysis: HitAnalysis?
     var listenMode: ListenMode = .processed {
         didSet { player.currentItem?.audioMix = preview?.audioMix(for: listenMode) }
     }
@@ -54,6 +60,7 @@ final class ProjectModel {
         renderTask?.cancel()
         player.replaceCurrentItem(with: nil)
         preview = nil; render = nil; extracted = nil; syncReport = nil; lastExportURL = nil; originalVerified = nil
+        hitAnalysis = nil; hits = []
         phase = .importing
         let accessing = securityScoped && url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -62,11 +69,21 @@ final class ProjectModel {
             self.store = store
             let project = try await Task.detached { try store.importOriginal(from: url) }.value
             self.project = project
-            extracted = try await AudioExtractor.extract(from: project.originalURL, to: project.extractedAudioURL)
+            let audio = try await AudioExtractor.extract(from: project.originalURL, to: project.extractedAudioURL)
+            extracted = audio
+            let audioURL = audio.fileURL
+            hitAnalysis = try await Task.detached(priority: .userInitiated) {
+                try HitAnalysis.analyze(fileURL: audioURL)
+            }.value
+            updateHits()
             await renderNow()
         } catch {
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    private func updateHits() {
+        hits = hitAnalysis?.hits(settings: triggers) ?? []
     }
 
     // MARK: Process + preview
@@ -98,11 +115,14 @@ final class ProjectModel {
         guard let project, let extracted else { return }
         phase = .processing
         let settings = self.settings
+        // Bypass renders the room mic only (no effects, no samples), as a check of the pipeline itself.
+        let layer: SampleLayer? = settings.processingBypassed
+            ? nil : SampleLayer(hits: hits, settings: triggers, sampleRate: extracted.sampleRate)
         let slot = playingSlot + 1
         let url = project.renderURL(slot: slot)
         do {
             let result = try await Task.detached(priority: .userInitiated) {
-                try OfflineRenderer.render(extracted, settings: settings, to: url)
+                try OfflineRenderer.render(extracted, settings: settings, to: url, sampleLayer: layer)
             }.value
             let newPreview = try await PreviewBuilder.build(sourceURL: project.originalURL, processedAudioURL: result.fileURL,
                                                             audioStart: extracted.startTime)
@@ -180,3 +200,5 @@ private extension ProjectModel.Phase {
 // position and uses the seek form without a completion handler (the first import crashed on iPhone).
 // 2026-11-27 — Claude (Claude Code), owner-approved: moved that seek into the synchronous resume(at:)
 // helper (cloud run #3 failed to compile: the async overload was chosen).
+// 2026-11-28 — Claude (Claude Code), owner-approved: 1B triggers — hit analysis after import, hits
+// re-picked when trigger settings change, sample layer passed to the render (off when bypassed).

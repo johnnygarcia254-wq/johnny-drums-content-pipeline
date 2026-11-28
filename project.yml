@@ -33,10 +33,11 @@ targets:
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         # AltStore refuses an app whose Info.plist has no version.
-        MARKETING_VERSION: "0.4"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "0.5"
+        CURRENT_PROJECT_VERSION: "5"
 
 # 2026-11-27 — Claude (Claude Code), owner-approved: added MARKETING_VERSION and
 # CURRENT_PROJECT_VERSION (the first build had no version and AltStore rejected it).
 # 2026-11-27 — Claude (Claude Code), owner-approved: version 0.3 (3) for the new interface build.
 # 2026-11-27 — Claude (Claude Code), owner-approved: version 0.4 (4) for the Save to Photos and sync-window fixes.
+# 2026-11-28 — Claude (Claude Code), owner-approved: version 0.5 (5) for the first 1B trigger build.

@@ -28,6 +28,7 @@ public enum OfflineRenderer {
 
     public static func render(_ input: ExtractedAudio, settings rawSettings: KitStripSettings,
                               to outputURL: URL,
+                              sampleLayer: SampleLayer? = nil,
                               progress: ((Double) -> Void)? = nil) throws -> RenderResult {
         let settings = rawSettings.clamped()
         let source = try AVAudioFile(forReading: input.fileURL)
@@ -56,10 +57,11 @@ public enum OfflineRenderer {
             for ch in 0..<Int(format.channelCount) {
                 let src = buffer.floatChannelData![ch] + offset
                 let dst = scratch.floatChannelData![ch]
+                for i in 0..<n { dst[i] = src[i] * gain }
+                // Trigger samples go on after the kit chain, at their exact frames, same in every channel.
+                sampleLayer?.add(into: dst, startFrame: written, count: n)
                 for i in 0..<n {
-                    let v = src[i] * gain
-                    dst[i] = v
-                    let a = abs(v)
+                    let a = abs(dst[i])
                     if a > peak { peak = a }
                 }
             }
@@ -71,7 +73,7 @@ public enum OfflineRenderer {
         return RenderResult(fileURL: outputURL, frameCount: written,
                             compensatedLatencyFrames: latency.frames,
                             reportedLatencySeconds: latency.reportedSeconds,
-                            peak: peak, effectsUsed: chain.effectNames)
+                            peak: peak, effectsUsed: chain.effectNames + ((sampleLayer?.isEmpty ?? true) ? [] : ["Samples"]))
     }
 
     /// Renders one impulse through the chain with neutral parameters and returns where it comes out.
@@ -241,3 +243,6 @@ private final class Chain {
         return reverb
     }
 }
+
+// 2026-11-28 — Claude (Claude Code), owner-approved: render() takes an optional SampleLayer (1B trigger
+// samples, added after the kit chain at exact frames; "Samples" listed in effectsUsed when present).
