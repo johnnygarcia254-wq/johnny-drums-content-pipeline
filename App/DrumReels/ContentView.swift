@@ -123,6 +123,7 @@ struct ContentView: View {
             Color.black
             if model.project != nil {
                 PlayerView(player: model.player)
+                DotsOverlay()
             } else {
                 emptyState
             }
@@ -256,3 +257,4 @@ struct ContentView: View {
 // the panel shows more, and measures sync automatically after each export.
 // 2026-11-28 — Claude (Claude Code), owner-approved: added the Triggers tool (1B) and hit marks on the timeline.
 // 2026-11-28 — Claude (Claude Code), owner-approved: timeline ticks put kick and toms low, snare and cymbals high.
+// 2026-11-28 — Claude (Claude Code), owner-approved: visual dots drawn over the video (DotsOverlay).

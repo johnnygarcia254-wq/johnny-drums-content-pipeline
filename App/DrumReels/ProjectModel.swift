@@ -92,6 +92,56 @@ final class ProjectModel {
         }
     }
 
+    /// Visual trigger dots (hybrid). Saved on the phone; reused for takes filmed from the same spot.
+    var dots = ProjectModel.loadDots() {
+        didSet {
+            if dots != oldValue {
+                if let data = try? JSONEncoder().encode(dots) { UserDefaults.standard.set(data, forKey: ProjectModel.dotsKey) }
+                updateHits()
+                scheduleRender()
+            }
+        }
+    }
+    /// The drum whose dot the next tap on the video places (nil when not placing).
+    var placingDot: DrumInstrument?
+    /// Displayed width / height of the video, once read.
+    private(set) var videoAspect: Double?
+    private(set) var isReadingVideo = false
+    @ObservationIgnored private var motionGrid: MotionGrid?
+
+    private static let dotsKey = "visualDots.v1"
+
+    private static func loadDots() -> DotSettings {
+        guard let data = UserDefaults.standard.data(forKey: dotsKey),
+              let value = try? JSONDecoder().decode(DotSettings.self, from: data) else { return DotSettings() }
+        return value
+    }
+
+    /// Places (or moves) the dot being placed at a point on the displayed picture (0...1 each way).
+    func placeDot(x: Float, y: Float) {
+        guard let instrument = placingDot else { return }
+        var zone = dots.zone(for: instrument) ?? VisualZone(instrument: instrument, x: x, y: y)
+        zone.x = min(max(x, 0), 1)
+        zone.y = min(max(y, 0), 1)
+        zone.enabled = true
+        dots.setZone(zone)
+        placingDot = nil
+    }
+
+    /// True if a hit of `instrument` lies within 80 ms of `audioSeconds` (for flashing its dot).
+    func hasHit(_ instrument: DrumInstrument, nearAudioSeconds audioSeconds: Double) -> Bool {
+        guard let audio = extracted, !hits.isEmpty else { return false }
+        let center = Int64(audioSeconds * audio.sampleRate), span = Int64(0.08 * audio.sampleRate)
+        var lo = 0, hi = hits.count
+        while lo < hi { let mid = (lo + hi) / 2; if hits[mid].frame < center - span { lo = mid + 1 } else { hi = mid } }
+        var i = lo
+        while i < hits.count, hits[i].frame <= center + span {
+            if hits[i].instrument == instrument { return true }
+            i += 1
+        }
+        return false
+    }
+
     private static let calibrationKey = "triggerCalibration.v1"
 
     private static func loadCalibration() -> TriggerCalibration {
@@ -141,6 +191,7 @@ final class ProjectModel {
         player.replaceCurrentItem(with: nil)
         preview = nil; render = nil; extracted = nil; syncReport = nil; lastExportURL = nil; originalVerified = nil
         hitAnalysis = nil; hits = []
+        motionGrid = nil; videoAspect = nil; placingDot = nil
         phase = .importing
         let accessing = securityScoped && url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -158,14 +209,36 @@ final class ProjectModel {
                 try HitAnalysis.analyze(fileURL: audioURL, kickBand: kickBand, snareBand: snareBand)
             }.value
             updateHits()
+            readVideoForDots(project.originalURL)
             await renderNow()
         } catch {
             phase = .failed(error.localizedDescription)
         }
     }
 
+    /// Reads a coarse copy of the video in the background so the dots can see movement.
+    private func readVideoForDots(_ videoURL: URL) {
+        isReadingVideo = true
+        Task { [weak self] in
+            let grid = try? await Task.detached(priority: .utility) {
+                try await MotionGrid.read(videoURL: videoURL)
+            }.value
+            guard let self, self.project?.originalURL == videoURL else { return }
+            self.motionGrid = grid
+            self.videoAspect = grid?.displayAspect
+            self.isReadingVideo = false
+            self.updateHits()
+            self.scheduleRender()
+        }
+    }
+
     private func updateHits() {
-        hits = hitAnalysis?.hits(settings: triggers, calibration: calibration) ?? []
+        var evidence: DotEvidence?
+        if let grid = motionGrid, !dots.activeZones.isEmpty, let audio = extracted {
+            let start = audio.startTime.seconds
+            evidence = DotEvidence(grid: grid, settings: dots, audioStartSeconds: start.isFinite ? start : 0)
+        }
+        hits = hitAnalysis?.hits(settings: triggers, calibration: calibration, dots: evidence) ?? []
     }
 
     // MARK: Process + preview
@@ -288,3 +361,5 @@ private extension ProjectModel.Phase {
 // hits are labelled with it.
 // 2026-11-28 — Claude (Claude Code), owner-approved: kick/snare detection filters — retuned stems are
 // rebuilt in the background (debounced), and separationDB reports how far hits stand out.
+// 2026-11-28 — Claude (Claude Code), owner-approved: hybrid visual dots — saved dots, background video read,
+// placeDot, dot evidence passed to hit labelling, hasHit for flashing dots.

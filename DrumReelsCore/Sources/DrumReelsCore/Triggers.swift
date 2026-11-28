@@ -67,11 +67,14 @@ public struct DetectedHit: Sendable, Equatable {
     public let frame: Int64
     /// 0.2...1, from the hit's level relative to the loudest hit in its detection band.
     public let velocity: Float
+    /// True when a visual dot changed the label the sound alone would have given.
+    public let byDot: Bool
 
-    public init(instrument: DrumInstrument, frame: Int64, velocity: Float) {
+    public init(instrument: DrumInstrument, frame: Int64, velocity: Float, byDot: Bool = false) {
         self.instrument = instrument
         self.frame = frame
         self.velocity = velocity
+        self.byDot = byDot
     }
 }
 
@@ -527,10 +530,12 @@ public struct HitAnalysis: Sendable {
         return Int64(k * Self.hopSize)
     }
 
+    /// The label from the sound fingerprint, and whether it is a confident match (a taught drum within
+    /// `rejectDistance`). Untaught fallbacks to the detector's own drum are not confident.
     private func classify(frame: Int64, candidates: [DrumInstrument], primary: DrumInstrument?,
-                          calibration: TriggerCalibration) -> DrumInstrument? {
+                          calibration: TriggerCalibration) -> (label: DrumInstrument?, confident: Bool) {
         let taught = candidates.filter { calibration.isTaught($0) }
-        guard !taught.isEmpty, let f = features(at: frame) else { return primary }
+        guard !taught.isEmpty, let f = features(at: frame) else { return (primary, false) }
         var best: DrumInstrument?
         var bestDistance = Float.greatestFiniteMagnitude
         for c in taught {
@@ -540,8 +545,8 @@ public struct HitAnalysis: Sendable {
             d = d.squareRoot()
             if d < bestDistance { bestDistance = d; best = c }
         }
-        if let primary, !calibration.isTaught(primary), bestDistance > Self.rejectDistance { return primary }
-        return best ?? primary
+        if let primary, !calibration.isTaught(primary), bestDistance > Self.rejectDistance { return (primary, false) }
+        return (best ?? primary, best != nil && bestDistance <= Self.rejectDistance)
     }
 
     // MARK: Hits
@@ -560,8 +565,11 @@ public struct HitAnalysis: Sendable {
         }
     }
 
-    /// Hits of every active drum, labelled with the calibration, in time order.
-    public func hits(settings: TriggerSettings, calibration: TriggerCalibration = TriggerCalibration()) -> [DetectedHit] {
+    /// Hits of every active drum, labelled with the calibration (and the visual dots, if given), in time order.
+    /// A dot that moved clearly at a hit relabels it when `dots.decides` is on, or when the sound match is unsure.
+    public func hits(settings: TriggerSettings, calibration: TriggerCalibration = TriggerCalibration(),
+                     dots: DotEvidence? = nil) -> [DetectedHit] {
+        let dotDrums = dots?.instruments ?? []
         let allToms = DrumInstrument.toms, allCymbals = DrumInstrument.cymbals
         struct Detector {
             let band: [Float]; let window: Int; let lag: Int; let sensitivity: Float
@@ -573,11 +581,11 @@ public struct HitAnalysis: Sendable {
             Detector(band: high, window: 4, lag: 3, sensitivity: settings[.snare].sensitivity,
                      candidates: [.snare] + allToms + allCymbals, primary: .snare)
         ]
-        if allToms.contains(where: { calibration.isTaught($0) }) {
+        if allToms.contains(where: { calibration.isTaught($0) || dotDrums.contains($0) }) {
             detectors.append(Detector(band: sum([1, 2, 3]), window: 8, lag: 4, sensitivity: settings.tomsSensitivity,
                                       candidates: [.kick, .snare] + allToms, primary: nil))
         }
-        if allCymbals.contains(where: { calibration.isTaught($0) }) {
+        if allCymbals.contains(where: { calibration.isTaught($0) || dotDrums.contains($0) }) {
             detectors.append(Detector(band: sum([6, 7]), window: 4, lag: 3, sensitivity: settings.cymbalsSensitivity,
                                       candidates: [.snare] + allCymbals, primary: nil))
         }
@@ -585,10 +593,17 @@ public struct HitAnalysis: Sendable {
         var all: [DetectedHit] = []
         for d in detectors {
             for onset in onsets(band: d.band, window: d.window, lag: d.lag, sensitivity: d.sensitivity) {
-                guard let label = classify(frame: onset.frame, candidates: d.candidates, primary: d.primary,
-                                           calibration: calibration),
-                      settings.isActive(label) else { continue }
-                all.append(DetectedHit(instrument: label, frame: onset.frame, velocity: onset.velocity))
+                let sound = classify(frame: onset.frame, candidates: d.candidates, primary: d.primary,
+                                     calibration: calibration)
+                var chosen = sound.label
+                var byDot = false
+                if let dots, !dots.isEmpty, dots.decides || !sound.confident,
+                   let voted = dots.vote(atAudioSeconds: Double(onset.frame) / sampleRate, among: d.candidates) {
+                    byDot = voted != chosen
+                    chosen = voted
+                }
+                guard let label = chosen, settings.isActive(label) else { continue }
+                all.append(DetectedHit(instrument: label, frame: onset.frame, velocity: onset.velocity, byDot: byDot))
             }
         }
         // Several detectors can find the same hit: keep one per drum within 30 ms.
@@ -812,3 +827,5 @@ public struct SampleLayer: Sendable {
 // hidden detection stems for kick and snare (DetectionBand, StemFilter, stem retuning, separation in dB).
 // 2026-11-28 — Claude (Claude Code), owner-approved ("5 snare and 5 bass samples"): five synthesized kick and
 // five snare variants (SampleBank.variantNames), per-drum sampleVariant, layer builds only the sounds in use.
+// 2026-11-28 — Claude (Claude Code), owner-approved: hybrid dots — hits(settings:calibration:dots:) lets a
+// clearly moving dot relabel a hit (always, or only when the sound match is unsure); DetectedHit.byDot.

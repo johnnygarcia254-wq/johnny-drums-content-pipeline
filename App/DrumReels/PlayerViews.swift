@@ -24,6 +24,72 @@ final class PlayerUIView: UIView {
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
+/// Visual trigger dots drawn over the video. A dot flashes when a hit of its drum plays. While a dot is
+/// being placed, a tap on the picture puts it there.
+struct DotsOverlay: View {
+    @Environment(ProjectModel.self) private var model
+
+    var body: some View {
+        GeometryReader { geo in
+            let rect = videoRect(in: geo.size)
+            ZStack(alignment: .top) {
+                TimelineView(.periodic(from: .now, by: 0.05)) { _ in
+                    let audioSeconds = model.player.currentTime().seconds - (model.extracted?.startTime.seconds ?? 0)
+                    ZStack(alignment: .topLeading) {
+                        ForEach(model.dots.zones) { zone in
+                            let size = CGFloat(zone.radius) * 2 * rect.width
+                            let lit = zone.enabled && audioSeconds.isFinite
+                                && model.hasHit(zone.instrument, nearAudioSeconds: audioSeconds)
+                            let color = zone.instrument == .hihat ? Color.white : Theme.redBright
+                            ZStack {
+                                Circle().fill(color.opacity(lit ? 0.55 : 0))
+                                Circle().stroke(color.opacity(zone.enabled ? 1 : 0.35),
+                                                style: StrokeStyle(lineWidth: 2, dash: zone.enabled ? [] : [4, 4]))
+                                Text(zone.instrument.label)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(color)
+                                    .offset(y: size / 2 + 9)
+                            }
+                            .frame(width: size, height: size)
+                            .position(x: rect.minX + CGFloat(zone.x) * rect.width,
+                                      y: rect.minY + CGFloat(zone.y) * rect.height)
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                }
+                .allowsHitTesting(false)
+
+                if let instrument = model.placingDot {
+                    Color.black.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .onTapGesture(coordinateSpace: .local) { point in
+                            guard rect.contains(point) else { return }
+                            model.placeDot(x: Float((point.x - rect.minX) / rect.width),
+                                           y: Float((point.y - rect.minY) / rect.height))
+                        }
+                        .accessibilityLabel("Tap on the \(instrument.label.lowercased()) to place its dot")
+                    Text("Tap the \(instrument.label.lowercased()) on the video")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Theme.ground.opacity(0.85), in: Capsule())
+                        .padding(.top, 10)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    /// Where the video sits inside the view (aspect fit, centred).
+    private func videoRect(in size: CGSize) -> CGRect {
+        let aspect = CGFloat(model.videoAspect ?? 9.0 / 16.0)
+        guard size.width > 0, size.height > 0, aspect > 0 else { return .zero }
+        var w = size.width, h = size.width / aspect
+        if h > size.height { h = size.height; w = h * aspect }
+        return CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h)
+    }
+}
+
 func clockString(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
     let whole = Int(seconds)
@@ -154,3 +220,4 @@ struct TimelineStrip: View {
 // 2026-11-27 — Claude (Claude Code), owner-approved: new file for the CapCut-style layout
 // (own video surface, transport bar and seekable timeline).
 // 2026-11-28 — Claude (Claude Code), owner-approved: timeline shows trigger hit ticks (1B).
+// 2026-11-28 — Claude (Claude Code), owner-approved: DotsOverlay (visual trigger dots over the video, tap to place).

@@ -5,6 +5,7 @@ enum TriggerTab: String, CaseIterable, Identifiable {
     case kickSnare = "Kick & Snare"
     case toms = "Toms"
     case cymbals = "Cymbals"
+    case dots = "Dots"
     var id: Self { self }
 
     var instruments: [DrumInstrument] {
@@ -12,6 +13,7 @@ enum TriggerTab: String, CaseIterable, Identifiable {
         case .kickSnare: return [.kick, .snare]
         case .toms: return DrumInstrument.toms
         case .cymbals: return DrumInstrument.cymbals
+        case .dots: return []
         }
     }
 }
@@ -55,6 +57,8 @@ struct TriggersPanel: View {
                             groupRow("All toms", isOn: $model.triggers.tomsEnabled, sensitivity: $model.triggers.tomsSensitivity)
                         case .cymbals:
                             groupRow("All cymbals", isOn: $model.triggers.cymbalsEnabled, sensitivity: $model.triggers.cymbalsSensitivity)
+                        case .dots:
+                            dotsSection
                         }
                         ForEach(tab.instruments) { instrument in
                             channel(instrument)
@@ -87,8 +91,97 @@ struct TriggersPanel: View {
         switch tab {
         case .kickSnare:
             return "Kick and snare work without teaching. Teach them too if cymbals or toms get taken for them. Hits show as white ticks on the timeline."
+        case .dots:
+            return "Dots work with the sound triggers: the sound finds exactly when a hit happens, and the dot says which drum it was, from movement inside the dot at that moment. Place each dot on the part of the drum the stick hits. A dot only counts when it clearly moved more than usual; raise Dot sensitivity if it misses hits, lower it if it grabs hits from nearby drums. Dots are kept for future takes filmed from the same spot."
         case .toms, .cymbals:
             return "To teach a drum: drag the timeline so the playhead sits on a clear hit of that drum (just after it is fine), then tap Teach. Do it 3 or more times on different hits. Taught sounds are kept for future takes. A drum is only triggered once it has been taught."
+        }
+    }
+
+    // MARK: Dots
+
+    private static let dotDrums: [DrumInstrument] = [.snare, .hihat]
+
+    @ViewBuilder private var dotsSection: some View {
+        if model.isReadingVideo {
+            Label("Reading the video for the dots…", systemImage: "hourglass")
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+                .padding(.vertical, 4)
+        }
+        ForEach(Self.dotDrums) { instrument in
+            dotRow(instrument)
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, 2)
+        }
+        SliderRow(label: "Dot sensitivity",
+                  value: Binding(get: { model.dots.sensitivity }, set: { model.dots.sensitivity = $0 }),
+                  range: 0...100, format: "%.0f %%")
+        ToggleRow(label: "Dot decides when clear",
+                  isOn: Binding(get: { model.dots.dotDecides }, set: { model.dots.dotDecides = $0 }))
+        Text(model.dots.dotDecides
+             ? "On: a clearly moving dot overrides the sound match."
+             : "Off: a dot only decides when the sound match is unsure.")
+            .font(.caption)
+            .foregroundStyle(Theme.muted)
+        let changed = model.hits.filter(\.byDot).count
+        Text("\(changed) hits relabelled by dots")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(Theme.muted)
+            .padding(.top, 4)
+    }
+
+    private func dotRow(_ instrument: DrumInstrument) -> some View {
+        let zone = model.dots.zone(for: instrument)
+        let placing = model.placingDot == instrument
+        let status = placing ? "tap the video" : zone == nil ? "not placed" : (zone?.enabled == true ? "placed" : "off")
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Circle()
+                    .stroke(instrument == .hihat ? Color.white : Theme.redBright, lineWidth: 2)
+                    .frame(width: 14, height: 14)
+                    .accessibilityHidden(true)
+                Text(instrument.label).font(.subheadline.weight(.semibold))
+                Text(status).font(.caption).foregroundStyle(Theme.muted)
+                Spacer()
+                Button {
+                    model.placingDot = placing ? nil : instrument
+                } label: {
+                    Text(placing ? "Cancel" : (zone == nil ? "Place" : "Move"))
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(OutlineButtonStyle())
+                .padding(.vertical, 4)
+                .accessibilityLabel(placing ? "Cancel placing the \(instrument.label) dot" : "Place the \(instrument.label) dot on the video")
+                if zone != nil {
+                    Toggle(instrument.label, isOn: Binding(
+                        get: { model.dots.zone(for: instrument)?.enabled ?? false },
+                        set: { value in
+                            if var z = model.dots.zone(for: instrument) { z.enabled = value; model.dots.setZone(z) }
+                        }))
+                        .labelsHidden()
+                        .tint(Theme.red)
+                        .accessibilityLabel("\(instrument.label) dot")
+                }
+            }
+            .frame(minHeight: 44)
+            if zone != nil {
+                SliderRow(label: "Dot size",
+                          value: Binding(
+                            get: { (model.dots.zone(for: instrument)?.radius ?? 0.08) * 100 },
+                            set: { value in
+                                if var z = model.dots.zone(for: instrument) { z.radius = value / 100; model.dots.setZone(z) }
+                            }),
+                          range: 3...25, format: "%.0f")
+                Button {
+                    model.dots.removeZone(for: instrument)
+                } label: {
+                    Text("Remove \(instrument.label) dot").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(OutlineButtonStyle())
+                .padding(.vertical, 4)
+            }
         }
     }
 
@@ -254,3 +347,5 @@ struct TriggersPanel: View {
 // 2026-11-28 — Claude (Claude Code), owner-approved: kick/snare "Detection filter (not heard)" section with
 // low/high cut, separation meter and reset.
 // 2026-11-28 — Claude (Claude Code), owner-approved: Sample picker (5 kicks, 5 snares) on the Kick and Snare rows.
+// 2026-11-28 — Claude (Claude Code), owner-approved: Dots tab (snare and hi-hat dots: place/move, on/off, size,
+// dot sensitivity, "dot decides when clear", relabel count).
