@@ -1,158 +1,237 @@
 import SwiftUI
-import AVKit
 import PhotosUI
 import DrumReelsCore
 
+/// Tools in the bottom bar. Only built features get a tool; Triggers, Mixer and Edit come later.
+enum Tool: String, CaseIterable, Identifiable {
+    case kit = "Kit"
+    case sync = "Sync"
+    var id: Self { self }
+
+    var icon: String {
+        switch self {
+        case .kit: return "slider.horizontal.3"
+        case .sync: return "waveform"
+        }
+    }
+}
+
+/// CapCut-style screen: the video, transport and timeline stay on screen; the bottom bar and the
+/// sub-tabs only swap the tool panel between the timeline and the bar.
 struct ContentView: View {
     @Environment(ProjectModel.self) private var model
     @State private var pickerItem: PhotosPickerItem?
+    @State private var showPhotos = false
     @State private var showFileImporter = false
+    @State private var tool: Tool = .kit
 
     var body: some View {
-        @Bindable var model = model
-        NavigationStack {
-            Form {
-                Section {
-                    VideoPlayer(player: model.player)
-                        .frame(height: 320)
-                        .overlay { if model.project == nil { emptyPlaceholder } }
-                    statusRow
-                }
-
-                Section("1 · Import") {
-                    PhotosPicker(selection: $pickerItem, matching: .videos, preferredItemEncoding: .current) {
-                        Label("Choose from Photos", systemImage: "photo.on.rectangle")
-                    }
-                    Button { showFileImporter = true } label: { Label("Choose from Files", systemImage: "folder") }
-                    if let project = model.project {
-                        LabeledContent("Original", value: project.record.originalFilename)
-                        if let audio = model.extracted {
-                            LabeledContent("Audio", value: "\(Int(audio.sampleRate)) Hz · \(audio.sourceChannelCount == 1 ? "mono" : "stereo") · \(String(format: "%.1f", audio.durationSeconds)) s")
-                        }
-                    }
-                }
-                .disabled(model.phase.isBusy)
-
-                if model.extracted != nil {
-                    Section("2 · Listen") {
-                        Picker("Preview", selection: $model.listenMode) {
-                            Text("Original").tag(ListenMode.original)
-                            Text("Processed").tag(ListenMode.processed)
-                        }
-                        .pickerStyle(.segmented)
-                        Toggle("Bypass processing", isOn: $model.settings.processingBypassed)
-                        if let render = model.render {
-                            LabeledContent("Latency compensated", value: "\(render.compensatedLatencyFrames) samples")
-                            if render.clips {
-                                Label("Processed peak is above 0 dBFS; lower Level to avoid clipping in the export.",
-                                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                            }
-                        }
-                    }
-
-                    ProcessingControlsView(settings: $model.settings)
-                        .disabled(model.settings.processingBypassed || isExporting)
-
-                    exportSection
+        VStack(spacing: 0) {
+            topBar
+            stage
+            TransportBar(player: model.player, enabled: model.render != nil)
+            TimelineStrip(player: model.player, hasTake: model.render != nil, listenMode: model.listenMode)
+            Group {
+                switch tool {
+                case .kit: KitPanel()
+                case .sync: SyncPanel(onExport: export)
                 }
             }
-            .navigationTitle("Drum Reels")
-            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.movie]) { result in
-                if case .success(let url) = result {
-                    Task { await model.importMovie(from: url, securityScoped: true) }
-                }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Theme.panel)
+            toolBar
+        }
+        .background(Theme.ground.ignoresSafeArea())
+        .foregroundStyle(Theme.bone)
+        .tint(Theme.red)
+        .preferredColorScheme(.dark)
+        .photosPicker(isPresented: $showPhotos, selection: $pickerItem, matching: .videos,
+                      preferredItemEncoding: .current)
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.movie]) { result in
+            if case .success(let url) = result {
+                tool = .kit
+                Task { await model.importMovie(from: url, securityScoped: true) }
             }
-            .onChange(of: pickerItem) { _, item in
-                guard let item else { return }
-                Task {
-                    do {
-                        if let movie = try await item.loadTransferable(type: PickedMovie.self) {
-                            await model.importMovie(from: movie.url, securityScoped: false)
-                        }
-                    } catch {
-                        model.fail("Could not load the video from Photos: \(error.localizedDescription)")
+        }
+        .onChange(of: pickerItem) { _, item in
+            guard let item else { return }
+            tool = .kit
+            Task {
+                do {
+                    if let movie = try await item.loadTransferable(type: PickedMovie.self) {
+                        await model.importMovie(from: movie.url, securityScoped: false)
                     }
-                    pickerItem = nil
+                } catch {
+                    model.fail("Could not load the video from Photos: \(error.localizedDescription)")
                 }
+                pickerItem = nil
             }
-            .alert("Something went wrong", isPresented: errorBinding, presenting: errorMessage) { _ in
-                Button("OK") { model.dismissError() }
-            } message: { Text($0) }
+        }
+        .alert("Something went wrong", isPresented: errorBinding, presenting: errorMessage) { _ in
+            Button("OK") { model.dismissError() }
+        } message: { Text($0) }
+    }
+
+    // MARK: Top bar
+
+    private var topBar: some View {
+        HStack {
+            importMenu {
+                Image(systemName: "plus")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Import a take")
+            Spacer()
+            Text("Drum Reels")
+                .font(.system(size: 24, weight: .bold, design: .serif))
+            Spacer()
+            Button(action: export) {
+                Text("Export")
+                    .font(.subheadline.weight(.bold))
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .foregroundStyle(canExport ? Color.white : Theme.muted)
+                    .background(canExport ? Theme.red : Theme.outline, in: Capsule())
+                    .padding(.vertical, 4)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canExport)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 52)
+    }
+
+    private func importMenu<L: View>(@ViewBuilder label: () -> L) -> some View {
+        Menu {
+            Button { showPhotos = true } label: { Label("From Photos", systemImage: "photo.on.rectangle") }
+            Button { showFileImporter = true } label: { Label("From Files", systemImage: "folder") }
+        } label: {
+            label()
+        }
+        .disabled(model.phase.isBusy)
+    }
+
+    // MARK: Video stage
+
+    private var stage: some View {
+        ZStack(alignment: .bottom) {
+            Color.black
+            if model.project != nil {
+                PlayerView(player: model.player)
+            } else {
+                emptyState
+            }
+            if model.render != nil {
+                listenSwitch.padding(.bottom, 12)
+            }
+        }
+        .frame(height: 318)
+        .clipped()
+        .overlay {
+            if let text = busyText {
+                HStack(spacing: 10) {
+                    ProgressView().tint(Theme.bone)
+                    Text(text).font(.footnote.weight(.semibold))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Theme.ground.opacity(0.85), in: Capsule())
+            }
         }
     }
 
-    private var isExporting: Bool { if case .exporting = model.phase { return true } else { return false } }
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "video.badge.plus").font(.largeTitle).foregroundStyle(Theme.muted)
+            Text("Import a drum take to begin").font(.callout).foregroundStyle(Theme.muted)
+            importMenu {
+                Text("Import")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 20)
+                    .frame(height: 44)
+                    .background(Theme.red, in: Capsule())
+            }
+        }
+    }
+
+    /// Original (purple) / Processed (red). Exactly one is audible at a time.
+    private var listenSwitch: some View {
+        HStack(spacing: 0) {
+            listenPill("Original", .original, fill: Theme.purpleFill, idleText: Theme.purple)
+            listenPill("Processed", .processed, fill: Theme.red, idleText: Theme.bone)
+        }
+        .padding(3)
+        .background(Theme.ground.opacity(0.82), in: Capsule())
+    }
+
+    private func listenPill(_ title: String, _ mode: ListenMode, fill: Color, idleText: Color) -> some View {
+        let selected = model.listenMode == mode
+        return Button { model.listenMode = mode } label: {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .foregroundStyle(selected ? Color.white : idleText)
+                .background(selected ? fill : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: Bottom tool bar
+
+    private var toolBar: some View {
+        HStack(spacing: 0) {
+            ForEach(Tool.allCases) { item in
+                let isOn = tool == item
+                Button { tool = item } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: item.icon).font(.system(size: 20))
+                        Text(item.rawValue).font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 60)
+                    .foregroundStyle(isOn ? Theme.redBright : Theme.muted)
+                    .overlay(alignment: .top) {
+                        if isOn { Rectangle().fill(Theme.red).frame(height: 2) }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .frame(height: 64)
+        .background(Theme.ground)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+
+    // MARK: State helpers
+
+    private var canExport: Bool { model.render != nil && !model.phase.isBusy }
+
+    private func export() {
+        tool = .sync
+        Task { await model.export() }
+    }
+
+    private var busyText: String? {
+        switch model.phase {
+        case .importing: return "Importing…"
+        case .processing: return "Processing…"
+        case .exporting(let p): return "Exporting \(Int(p * 100))%"
+        default: return nil
+        }
+    }
 
     private var errorMessage: String? { if case .failed(let m) = model.phase { return m } else { return nil } }
 
     private var errorBinding: Binding<Bool> {
         Binding(get: { errorMessage != nil }, set: { if !$0 { model.dismissError() } })
     }
-
-    private var emptyPlaceholder: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "video.badge.plus").font(.largeTitle)
-            Text("Import a drum take to begin").font(.callout)
-        }
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.black.opacity(0.05))
-    }
-
-    @ViewBuilder private var statusRow: some View {
-        switch model.phase {
-        case .empty: Text("No take loaded").foregroundStyle(.secondary)
-        case .importing: ProgressView("Importing and extracting audio…")
-        case .processing: ProgressView("Processing…")
-        case .ready: Label("Ready", systemImage: "checkmark.circle").foregroundStyle(.green)
-        case .exporting(let p): ProgressView("Exporting…", value: p)
-        case .failed(let m): Label(m, systemImage: "xmark.octagon").foregroundStyle(.red)
-        }
-    }
-
-    @ViewBuilder private var exportSection: some View {
-        Section("3 · Export") {
-            Button {
-                Task { await model.export() }
-            } label: { Label("Export video with processed audio", systemImage: "square.and.arrow.up.on.square") }
-            .disabled(model.render == nil || model.phase.isBusy)
-
-            if let url = model.lastExportURL {
-                ShareLink(item: url) { Label("Share / Save exported video", systemImage: "square.and.arrow.up") }
-                if let verified = model.originalVerified {
-                    Label(verified ? "Original unchanged (SHA-256 match)" : "Original changed!",
-                          systemImage: verified ? "lock.shield" : "exclamationmark.shield")
-                        .foregroundStyle(verified ? .green : .red)
-                }
-                Button {
-                    Task { await model.measureSync() }
-                } label: { Label("Measure sync (start and end)", systemImage: "waveform.badge.magnifyingglass") }
-                .disabled(model.isMeasuringSync)
-                if model.isMeasuringSync { ProgressView() }
-                if let r = model.syncReport { SyncReportView(report: r) }
-            }
-        }
-    }
 }
 
-struct SyncReportView: View {
-    let report: SyncReport
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            row("Start", report.start)
-            row("End", report.end)
-            Text(String(format: "Drift (end − start): %+.2f ms", report.driftMilliseconds))
-            Text(String(format: "Video start Δ %.2f ms · duration Δ %.2f ms",
-                        report.videoStartDeltaMilliseconds, report.videoDurationDeltaMilliseconds))
-            Text(report.method).font(.caption2).foregroundStyle(.secondary)
-        }
-        .font(.footnote.monospacedDigit())
-    }
-
-    private func row(_ label: String, _ m: SyncMeasurement) -> some View {
-        Text(String(format: "%@ @ %.1f s: %+.2f ms (r = %.2f)%@", label, m.windowStartSeconds, m.offsetMilliseconds,
-                    m.correlation, m.isReliable ? "" : " — UNRELIABLE"))
-            .foregroundStyle(m.isReliable ? Color.primary : Color.orange)
-    }
-}
+// 2026-11-27 — Claude (Claude Code), owner-approved: replaced the Form screen with the chosen
+// CapCut-style layout (fixed video, transport and timeline; Kit and Sync tool panels; red accent).
+// Import, listen, processing, export, original check and sync measurement behave as before.
