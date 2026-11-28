@@ -39,6 +39,7 @@ final class VisualDotsTests: XCTestCase {
         let plain = analysis.hits(settings: TriggerSettings())
         XCTAssertEqual(plain.filter { $0.instrument == .snare }.count, 5)
         XCTAssertFalse(plain.contains { $0.instrument == .hihat }, "an untaught hi-hat must not trigger without a dot")
+        XCTAssertFalse(plain.contains { $0.instrument == .kick }, "a snare-only take must give no kicks")
 
         let hits = analysis.hits(settings: TriggerSettings(), dots: evidence)
         for t in snareTimes {
@@ -73,3 +74,4 @@ final class VisualDotsTests: XCTestCase {
 }
 
 // 2026-11-28 — Claude (Claude Code), owner-approved: new tests for the hybrid visual dots.
+// 2026-11-28 — Claude (Claude Code), owner-approved: also checks a snare-only take gives no kicks (presence floor).

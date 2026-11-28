@@ -406,7 +406,7 @@ public struct HitAnalysis: Sendable {
         case .snare: band = high; window = 4; lag = 3
         default: return nil
         }
-        let found = onsets(band: band, window: window, lag: lag, sensitivity: sensitivity)
+        let found = onsets(band: band, window: window, lag: lag, sensitivity: sensitivity, minPresence: Self.minimumPresence)
         guard !found.isEmpty else { return nil }
         let positive = rise(of: band, window: window, lag: lag).filter { $0 > 0 }.sorted()
         guard !positive.isEmpty else { return nil }
@@ -459,7 +459,13 @@ public struct HitAnalysis: Sendable {
         return k
     }
 
-    func onsets(band: [Float], window: Int, lag: Int, sensitivity: Float) -> [Onset] {
+    /// Minimum share of the total level a kick or snare hit must have in its own stem (15%). In a dry
+    /// run real kicks had about 56% and snares 74% in their stems, while a snare leaked only 5% into the
+    /// kick stem and a kick 0.4% into the snare stem; without this floor a take with no kicks found
+    /// "kicks" on every snare (cloud run #11).
+    static let minimumPresence: Float = 0.15
+
+    func onsets(band: [Float], window: Int, lag: Int, sensitivity: Float, minPresence: Float = 0) -> [Onset] {
         let count = band.count
         guard count > window + lag + 2, full.count == count else { return [] }
         let r = rise(of: band, window: window, lag: lag)
@@ -477,6 +483,11 @@ public struct HitAnalysis: Sendable {
         var last = -refractory - 1
         for h in 1..<(count - 1) where r[h] > threshold && r[h] >= r[h - 1] && r[h] > r[h + 1] {
             guard h - last > refractory else { continue }
+            if minPresence > 0 {
+                let end = min(count - 1, h + 6)
+                let share = (band[h...end].max() ?? 0) / max(full[h...end].max() ?? 0, 1e-9)
+                if share < minPresence { continue }
+            }
             last = h
             let k = onsetHop(from: max(0, h - window - 6), to: min(count - 1, h + 2))
             let peak = band[h...min(count - 1, h + 6)].max() ?? 0
@@ -555,10 +566,10 @@ public struct HitAnalysis: Sendable {
     public func hits(for instrument: DrumInstrument, sensitivity: Float) -> [DetectedHit] {
         switch instrument {
         case .kick:
-            return onsets(band: low, window: 16, lag: 6, sensitivity: sensitivity)
+            return onsets(band: low, window: 16, lag: 6, sensitivity: sensitivity, minPresence: Self.minimumPresence)
                 .map { DetectedHit(instrument: .kick, frame: $0.frame, velocity: $0.velocity) }
         case .snare:
-            return onsets(band: high, window: 4, lag: 3, sensitivity: sensitivity)
+            return onsets(band: high, window: 4, lag: 3, sensitivity: sensitivity, minPresence: Self.minimumPresence)
                 .map { DetectedHit(instrument: .snare, frame: $0.frame, velocity: $0.velocity) }
         default:
             return []
@@ -574,12 +585,13 @@ public struct HitAnalysis: Sendable {
         struct Detector {
             let band: [Float]; let window: Int; let lag: Int; let sensitivity: Float
             let candidates: [DrumInstrument]; let primary: DrumInstrument?
+            var minPresence: Float = 0
         }
         var detectors = [
             Detector(band: low, window: 16, lag: 6, sensitivity: settings[.kick].sensitivity,
-                     candidates: [.kick] + allToms, primary: .kick),
+                     candidates: [.kick] + allToms, primary: .kick, minPresence: Self.minimumPresence),
             Detector(band: high, window: 4, lag: 3, sensitivity: settings[.snare].sensitivity,
-                     candidates: [.snare] + allToms + allCymbals, primary: .snare)
+                     candidates: [.snare] + allToms + allCymbals, primary: .snare, minPresence: Self.minimumPresence)
         ]
         if allToms.contains(where: { calibration.isTaught($0) || dotDrums.contains($0) }) {
             detectors.append(Detector(band: sum([1, 2, 3]), window: 8, lag: 4, sensitivity: settings.tomsSensitivity,
@@ -592,7 +604,8 @@ public struct HitAnalysis: Sendable {
 
         var all: [DetectedHit] = []
         for d in detectors {
-            for onset in onsets(band: d.band, window: d.window, lag: d.lag, sensitivity: d.sensitivity) {
+            for onset in onsets(band: d.band, window: d.window, lag: d.lag, sensitivity: d.sensitivity,
+                                minPresence: d.minPresence) {
                 let sound = classify(frame: onset.frame, candidates: d.candidates, primary: d.primary,
                                      calibration: calibration)
                 var chosen = sound.label
@@ -829,3 +842,5 @@ public struct SampleLayer: Sendable {
 // five snare variants (SampleBank.variantNames), per-drum sampleVariant, layer builds only the sounds in use.
 // 2026-11-28 — Claude (Claude Code), owner-approved: hybrid dots — hits(settings:calibration:dots:) lets a
 // clearly moving dot relabel a hit (always, or only when the sound match is unsure); DetectedHit.byDot.
+// 2026-11-28 — Claude (Claude Code), owner-approved: 15% presence floor for kick and snare onsets (cloud run #11
+// found kicks on every snare in a snare-only take).
