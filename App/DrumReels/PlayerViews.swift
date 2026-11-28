@@ -24,40 +24,74 @@ final class PlayerUIView: UIView {
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
-/// Visual trigger dots drawn over the video. A dot flashes when a hit of its drum plays. While a dot is
-/// being placed, a tap on the picture puts it there.
+/// Visual trigger dots drawn over the video. Each dot shows its drum and hit count, flashes when a hit
+/// of its drum plays, and can be dragged anywhere. While a dot is being placed, a tap puts it there.
 struct DotsOverlay: View {
     @Environment(ProjectModel.self) private var model
+    /// Live position of a dot being dragged (committed to the model when the drag ends).
+    @State private var dragging: [DrumInstrument: CGPoint] = [:]
 
     var body: some View {
         GeometryReader { geo in
             let rect = videoRect(in: geo.size)
+            let counts = Dictionary(grouping: model.hits, by: \.instrument).mapValues(\.count)
             ZStack(alignment: .top) {
+                // Flash layer (redrawn with playback; does not take touches).
                 TimelineView(.periodic(from: .now, by: 0.05)) { _ in
-                    let audioSeconds = model.player.currentTime().seconds - (model.extracted?.startTime.seconds ?? 0)
+                    let audioSeconds = model.audioSeconds
                     ZStack(alignment: .topLeading) {
                         ForEach(model.dots.zones) { zone in
                             let size = CGFloat(zone.radius) * 2 * rect.width
-                            let lit = zone.enabled && audioSeconds.isFinite
-                                && model.hasHit(zone.instrument, nearAudioSeconds: audioSeconds)
-                            let color = dotColor(zone.instrument)
-                            ZStack {
-                                Circle().fill(color.opacity(lit ? 0.55 : 0))
-                                Circle().stroke(color.opacity(zone.enabled ? 1 : 0.35),
-                                                style: StrokeStyle(lineWidth: 2, dash: zone.enabled ? [] : [4, 4]))
-                                Text(zone.instrument.label)
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(color)
-                                    .offset(y: size / 2 + 9)
-                            }
-                            .frame(width: size, height: size)
-                            .position(x: rect.minX + CGFloat(zone.x) * rect.width,
-                                      y: rect.minY + CGFloat(zone.y) * rect.height)
+                            let lit = zone.enabled && model.hasHit(zone.instrument, nearAudioSeconds: audioSeconds)
+                            Circle()
+                                .fill(dotColor(zone.instrument).opacity(lit ? 0.55 : 0))
+                                .frame(width: size, height: size)
+                                .position(position(of: zone, in: rect))
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
                 .allowsHitTesting(false)
+
+                // Rings, labels and drag handles.
+                ZStack(alignment: .topLeading) {
+                    ForEach(model.dots.zones) { zone in
+                        let size = max(CGFloat(zone.radius) * 2 * rect.width, 44)
+                        let ring = CGFloat(zone.radius) * 2 * rect.width
+                        let color = dotColor(zone.instrument)
+                        ZStack {
+                            Circle()
+                                .stroke(color.opacity(zone.enabled ? 1 : 0.35),
+                                        style: StrokeStyle(lineWidth: 2, dash: zone.enabled ? [] : [4, 4]))
+                                .frame(width: ring, height: ring)
+                            Text("\(zone.instrument.label) · \(counts[zone.instrument] ?? 0)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(color)
+                                .padding(.horizontal, 4)
+                                .background(Theme.ground.opacity(0.6), in: Capsule())
+                                .offset(y: ring / 2 + 10)
+                                .fixedSize()
+                        }
+                        .frame(width: size, height: size)
+                        .contentShape(Circle())
+                        .position(position(of: zone, in: rect))
+                        .gesture(
+                            DragGesture(minimumDistance: 2, coordinateSpace: .named("dots"))
+                                .onChanged { value in dragging[zone.instrument] = value.location }
+                                .onEnded { value in
+                                    dragging[zone.instrument] = nil
+                                    guard rect.width > 0, rect.height > 0 else { return }
+                                    model.moveDot(zone.instrument,
+                                                  x: Float((value.location.x - rect.minX) / rect.width),
+                                                  y: Float((value.location.y - rect.minY) / rect.height))
+                                }
+                        )
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(zone.instrument.label) dot, \(counts[zone.instrument] ?? 0) hits. Drag to move.")
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .allowsHitTesting(model.placingDot == nil)
 
                 if let instrument = model.placingDot {
                     Color.black.opacity(0.001)
@@ -68,7 +102,7 @@ struct DotsOverlay: View {
                                            y: Float((point.y - rect.minY) / rect.height))
                         }
                         .accessibilityLabel("Tap on the \(instrument.label.lowercased()) to place its dot")
-                    Text("Tap the \(instrument.label.lowercased()) on the video")
+                    Text("Tap where the \(instrument.label.lowercased()) is hit")
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
@@ -77,7 +111,13 @@ struct DotsOverlay: View {
                         .allowsHitTesting(false)
                 }
             }
+            .coordinateSpace(name: "dots")
         }
+    }
+
+    private func position(of zone: VisualZone, in rect: CGRect) -> CGPoint {
+        if let p = dragging[zone.instrument] { return p }
+        return CGPoint(x: rect.minX + CGFloat(zone.x) * rect.width, y: rect.minY + CGFloat(zone.y) * rect.height)
     }
 
     /// Where the video sits inside the view (aspect fit, centred).
@@ -92,10 +132,10 @@ struct DotsOverlay: View {
 
 /// Dot colours: kick bone, snare bright red, hi-hat white (purple stays for the original audio).
 func dotColor(_ instrument: DrumInstrument) -> Color {
-    switch instrument {
-    case .kick: return Theme.muted
-    case .hihat: return .white
-    default: return Theme.redBright
+    switch instrument.group {
+    case .kickSnare: return instrument == .kick ? Theme.muted : Theme.redBright
+    case .toms: return Theme.redBright
+    case .cymbals: return .white
     }
 }
 
@@ -231,3 +271,4 @@ struct TimelineStrip: View {
 // 2026-11-28 — Claude (Claude Code), owner-approved: timeline shows trigger hit ticks (1B).
 // 2026-11-28 — Claude (Claude Code), owner-approved: DotsOverlay (visual trigger dots over the video, tap to place).
 // 2026-11-28 — Claude (Claude Code), owner-approved: shared dotColor (kick dot added).
+// 2026-11-28 — Claude (Claude Code), owner-approved: dots are draggable and show hit counts; colours by drum group.

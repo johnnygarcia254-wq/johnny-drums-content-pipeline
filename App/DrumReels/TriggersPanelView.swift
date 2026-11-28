@@ -92,7 +92,7 @@ struct TriggersPanel: View {
         case .kickSnare:
             return "Kick and snare work without teaching. Teach them too if cymbals or toms get taken for them. Hits show as white ticks on the timeline."
         case .dots:
-            return "Kick: place its dot by the beater, where it hits the head. Snare and hi-hat: where the stick lands. Dots work with the sound triggers: the sound finds exactly when a hit happens, and the dot says which drum it was, from movement inside the dot at that moment. Place each dot on the part of the drum the stick hits. A dot only counts when it clearly moved more than usual; raise Dot sensitivity if it misses hits, lower it if it grabs hits from nearby drums. Dots are kept for future takes filmed from the same spot."
+            return "Kick: place its dot by the beater, where it hits the head. Everything else: where the stick lands. Drag a dot on the video to move it. Any surface works: put a dot on a pot or pan and pick the drum slot (and its sample) it should play. Dots work with the sound triggers: the sound finds exactly when a hit happens, and the dot says which drum it was, from movement inside the dot at that moment. Place each dot on the part of the drum the stick hits. A dot only counts when it clearly moved more than usual; raise Dot sensitivity if it misses hits, lower it if it grabs hits from nearby drums. Dots are kept for future takes filmed from the same spot."
         case .toms, .cymbals:
             return "To teach a drum: drag the timeline so the playhead sits on a clear hit of that drum (just after it is fine), then tap Teach. Do it 3 or more times on different hits. Taught sounds are kept for future takes. A drum is only triggered once it has been taught."
         }
@@ -100,7 +100,7 @@ struct TriggersPanel: View {
 
     // MARK: Dots
 
-    private static let dotDrums: [DrumInstrument] = [.kick, .snare, .hihat]
+    private static let dotDrums: [DrumInstrument] = DrumInstrument.allCases
 
     @ViewBuilder private var dotsSection: some View {
         if model.isReadingVideo {
@@ -116,6 +116,12 @@ struct TriggersPanel: View {
         SliderRow(label: "Dot sensitivity",
                   value: Binding(get: { model.dots.sensitivity }, set: { model.dots.sensitivity = $0 }),
                   range: 0...100, format: "%.0f %%")
+        SliderRow(label: "Any sound",
+                  value: Binding(get: { model.dots.anySoundSensitivity }, set: { model.dots.anySoundSensitivity = $0 }),
+                  range: 0...100, format: "%.0f %%")
+        Text("Any sound: hits on anything (pots, pans, practice pads) trigger the dot's drum when the dot moves with the sound. Raise it to catch quieter hits.")
+            .font(.caption)
+            .foregroundStyle(Theme.muted)
         ToggleRow(label: "Dot decides when clear",
                   isOn: Binding(get: { model.dots.dotDecides }, set: { model.dots.dotDecides = $0 }))
         Text(model.dots.dotDecides
@@ -351,3 +357,4 @@ struct TriggersPanel: View {
 // 2026-11-28 — Claude (Claude Code), owner-approved: Dots tab (snare and hi-hat dots: place/move, on/off, size,
 // dot sensitivity, "dot decides when clear", relabel count).
 // 2026-11-28 — Claude (Claude Code), owner-approved: Kick dot (place by the beater) added to the Dots tab.
+// 2026-11-28 — Claude (Claude Code), owner-approved: dots for all ten drum slots and the any-sound sensitivity.

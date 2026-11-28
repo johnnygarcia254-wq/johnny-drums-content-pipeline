@@ -48,7 +48,58 @@ final class ProjectModel {
         }
     }
     private(set) var hits: [DetectedHit] = []
-    @ObservationIgnored private var hitAnalysis: HitAnalysis?
+    @ObservationIgnored private var hitAnalysis: HitAnalysis? {
+        didSet { waveCache = [:] }
+    }
+    @ObservationIgnored private var waveCache: [WaveSource: (levels: [Float], peak: Float)] = [:]
+    /// The owner's fixes to this take's hits (Hits tool). Cleared when a new take is imported.
+    var edits = HitEdits() {
+        didSet { if edits != oldValue { updateHits(); scheduleRender() } }
+    }
+
+    /// Per-hop level of a waveform source and its peak, for the Hits timeline (cached).
+    func waveform(_ source: WaveSource) -> (levels: [Float], peak: Float, hopSeconds: Double) {
+        guard let analysis = hitAnalysis else { return ([], 1, 0.001) }
+        if let cached = waveCache[source] { return (cached.levels, cached.peak, analysis.hopSeconds) }
+        let levels = analysis.envelope(source)
+        let peak = max(levels.max() ?? 1, 1e-6)
+        waveCache[source] = (levels, peak)
+        return (levels, peak, analysis.hopSeconds)
+    }
+
+    /// Playhead position in audio-file seconds (the hits' timeline).
+    var audioSeconds: Double {
+        let t = player.currentTime().seconds - (extracted?.startTime.seconds ?? 0)
+        return t.isFinite ? t : 0
+    }
+
+    func seek(toAudioSeconds seconds: Double) {
+        let start = extracted?.startTime.seconds ?? 0
+        let t = max(0, seconds + (start.isFinite ? start : 0))
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 48_000), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func removeHit(_ hit: DetectedHit) { var e = edits; e.remove(hit); edits = e }
+
+    func relabelHit(_ hit: DetectedHit, to instrument: DrumInstrument) { var e = edits; e.relabel(hit, to: instrument); edits = e }
+
+    /// Adds a hit at the playhead, snapped to the nearest sound onset within 50 ms when there is one.
+    func addHit(_ instrument: DrumInstrument) {
+        guard let audio = extracted else { return }
+        var frame = Int64(audioSeconds * audio.sampleRate)
+        if let onset = hitAnalysis?.onsetNear(frame: frame, within: Int64(0.05 * audio.sampleRate)) { frame = onset }
+        var e = edits
+        e.add(instrument, frame: frame)
+        edits = e
+    }
+
+    /// Moves a dot to a point on the displayed picture (0...1 each way).
+    func moveDot(_ instrument: DrumInstrument, x: Float, y: Float) {
+        guard var zone = dots.zone(for: instrument) else { return }
+        zone.x = min(max(x, 0), 1)
+        zone.y = min(max(y, 0), 1)
+        dots.setZone(zone)
+    }
     @ObservationIgnored private var restemTasks: [DrumInstrument: Task<Void, Never>] = [:]
     /// True while a retuned kick or snare detection stem is being rebuilt.
     private(set) var isRetuning = false
@@ -190,7 +241,7 @@ final class ProjectModel {
         renderTask?.cancel()
         player.replaceCurrentItem(with: nil)
         preview = nil; render = nil; extracted = nil; syncReport = nil; lastExportURL = nil; originalVerified = nil
-        hitAnalysis = nil; hits = []
+        hitAnalysis = nil; hits = []; edits = HitEdits()
         motionGrid = nil; videoAspect = nil; placingDot = nil
         phase = .importing
         let accessing = securityScoped && url.startAccessingSecurityScopedResource()
@@ -238,7 +289,8 @@ final class ProjectModel {
             let start = audio.startTime.seconds
             evidence = DotEvidence(grid: grid, settings: dots, audioStartSeconds: start.isFinite ? start : 0)
         }
-        hits = hitAnalysis?.hits(settings: triggers, calibration: calibration, dots: evidence) ?? []
+        let detected = hitAnalysis?.hits(settings: triggers, calibration: calibration, dots: evidence) ?? []
+        hits = edits.apply(to: detected, sampleRate: extracted?.sampleRate ?? 48_000)
     }
 
     // MARK: Process + preview
@@ -363,3 +415,5 @@ private extension ProjectModel.Phase {
 // rebuilt in the background (debounced), and separationDB reports how far hits stand out.
 // 2026-11-28 — Claude (Claude Code), owner-approved: hybrid visual dots — saved dots, background video read,
 // placeDot, dot evidence passed to hit labelling, hasHit for flashing dots.
+// 2026-11-28 — Claude (Claude Code), owner-approved: Hits tool support — edits, cached waveforms, seek,
+// add/remove/relabel hits, moveDot.

@@ -32,6 +32,8 @@ public struct DotSettings: Codable, Equatable, Sendable {
     public var sensitivity: Float = 50
     /// On: a clear dot overrides the sound match. Off: a dot only decides when the sound match is unsure.
     public var dotDecides = true
+    /// 0...100. How small a sound the any-sound detector reacts to (it only triggers where a dot moved).
+    public var anySoundSensitivity: Float = 50
 
     public init() {}
 
@@ -179,6 +181,7 @@ public struct DotEvidence: Sendable {
     let audioStartSeconds: Double
     let threshold: Float
     public let decides: Bool
+    public let anySoundSensitivity: Float
 
     public init(grid: MotionGrid, settings: DotSettings, audioStartSeconds: Double) {
         times = grid.times
@@ -192,6 +195,7 @@ public struct DotEvidence: Sendable {
         // Sensitivity 0 → movement must be 6× the dot's usual; 100 → 1.5×.
         threshold = 6 - 4.5 * min(max(settings.sensitivity / 100, 0), 1)
         decides = settings.dotDecides
+        anySoundSensitivity = settings.anySoundSensitivity
     }
 
     public var instruments: [DrumInstrument] { zones.map(\.instrument) }
@@ -228,3 +232,4 @@ public struct DotEvidence: Sendable {
 
 // 2026-11-28 — Claude (Claude Code), owner-approved ("a hybrid of the triggering system plus the dot"):
 // new file — visual dots, display-oriented motion grid from the video, and dot voting on audio hits.
+// 2026-11-28 — Claude (Claude Code), owner-approved: any-sound sensitivity for the dot-only detector.

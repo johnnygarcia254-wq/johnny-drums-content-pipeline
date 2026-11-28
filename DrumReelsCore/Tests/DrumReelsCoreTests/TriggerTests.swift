@@ -92,6 +92,26 @@ final class TriggerTests: XCTestCase {
         XCTAssertEqual(out, rimshot, "the layer must play the chosen variant")
     }
 
+    /// The owner's fixes: remove, relabel and add, matched within 10 ms of the detected position.
+    func testHitEdits() {
+        let hits = [DetectedHit(instrument: .kick, frame: 1000, velocity: 1),
+                    DetectedHit(instrument: .snare, frame: 48_000, velocity: 1),
+                    DetectedHit(instrument: .snare, frame: 96_000, velocity: 1)]
+        var edits = HitEdits()
+        edits.remove(hits[0])
+        edits.relabel(hits[1], to: .tom2)
+        edits.add(.crash, frame: 72_000)
+        // Re-detection moved the hits by a few samples; edits must still apply.
+        let shifted = hits.map { DetectedHit(instrument: $0.instrument, frame: $0.frame + 100, velocity: $0.velocity) }
+        let result = edits.apply(to: shifted, sampleRate: rate)
+        XCTAssertEqual(result.map(\.instrument), [.tom2, .crash, .snare])
+        XCTAssertTrue(result[0].edited && result[1].edited && !result[2].edited)
+        XCTAssertEqual(edits.count, 3)
+
+        edits.remove(result[1])   // a hand-added hit is simply dropped
+        XCTAssertTrue(edits.added.isEmpty)
+    }
+
     func testSampleLayerPlacesSampleAtItsFrameAcrossBlocks() {
         var settings = TriggerSettings()
         settings[.kick].blend = 100
@@ -166,3 +186,4 @@ final class TriggerTests: XCTestCase {
 // 2026-11-28 — Claude (Claude Code), owner-approved: test for retuning kick/snare detection stems and the separation measure.
 // 2026-11-28 — Claude (Claude Code), owner-approved: test for the five kick and snare variants.
 // 2026-11-28 — Claude (Claude Code), owner-approved: variant test now covers the seven kicks and snares.
+// 2026-11-28 — Claude (Claude Code), owner-approved: hit edits test.

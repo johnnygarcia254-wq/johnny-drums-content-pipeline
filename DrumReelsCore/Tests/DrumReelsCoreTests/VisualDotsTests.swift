@@ -56,6 +56,40 @@ final class VisualDotsTests: XCTestCase {
         XCTAssertFalse(off.contains { $0.instrument == .hihat })
     }
 
+    /// Pots and pans: a sound that is nothing like a drum still triggers when a dot moves with it.
+    func testAnySoundTriggersThroughADot() {
+        let times = [1.0, 2.0, 3.0, 4.0]
+        var x = [Float](repeating: 0, count: Int(5 * rate))
+        let n = Int(0.6 * rate)
+        for t in times {   // a "pan": two clangy partials and a tiny click
+            let start = Int(t * rate)
+            for j in 0..<n where start + j < x.count {
+                let s = Double(j) / rate
+                var v = 0.7 * sin(2 * Double.pi * 620 * s) * exp(-s / 0.25) + 0.3 * sin(2 * Double.pi * 1480 * s) * exp(-s / 0.15)
+                if s < 0.003 { v += 0.2 * exp(-s / 0.001) }
+                x[start + j] += Float(v * 0.8)
+            }
+        }
+        let analysis = HitAnalysis(mono: x, sampleRate: rate)
+        XCTAssertFalse(analysis.hits(settings: TriggerSettings()).contains { $0.instrument == .tom2 })
+
+        let columns = 36, rows = 20, fps = 30.0
+        let frameCount = Int(5 * fps)
+        var frames = [UInt8](repeating: 90, count: frameCount * columns * rows)
+        for t in times {
+            let f = Int(t * fps) - 1
+            for j in 8...12 { for i in 4...8 { frames[f * columns * rows + j * columns + i] = 230 } }
+        }
+        let grid = MotionGrid(columns: columns, rows: rows, times: (0..<frameCount).map { Double($0) / fps }, frames: frames)
+        var dots = DotSettings()
+        dots.setZone(VisualZone(instrument: .tom2, x: 6.5 / Float(columns), y: 10.5 / Float(rows)))
+        let hits = analysis.hits(settings: TriggerSettings(), dots: DotEvidence(grid: grid, settings: dots, audioStartSeconds: 0))
+        for t in times {
+            XCTAssertTrue(hits.contains { $0.instrument == .tom2 && abs(Double($0.frame) / rate - t) < 0.002 },
+                          "pan hit at \(t) should trigger Tom 2 through its dot")
+        }
+    }
+
     func testMotionGridReadsTheVideoAndSeesTheFlashes() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DotsTest-\(UUID().uuidString)")
         let fixture = try await SyntheticMovieFactory.make(in: dir)
@@ -75,3 +109,4 @@ final class VisualDotsTests: XCTestCase {
 
 // 2026-11-28 — Claude (Claude Code), owner-approved: new tests for the hybrid visual dots.
 // 2026-11-28 — Claude (Claude Code), owner-approved: also checks a snare-only take gives no kicks (presence floor).
+// 2026-11-28 — Claude (Claude Code), owner-approved: any-sound (pots and pans) dot test.

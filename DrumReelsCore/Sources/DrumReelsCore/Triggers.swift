@@ -61,7 +61,7 @@ public struct DetectionBand: Codable, Equatable, Sendable {
     }
 }
 
-public struct DetectedHit: Sendable, Equatable {
+public struct DetectedHit: Codable, Sendable, Equatable {
     public let instrument: DrumInstrument
     /// Onset position in the extracted audio (same timeline as the render input).
     public let frame: Int64
@@ -69,12 +69,63 @@ public struct DetectedHit: Sendable, Equatable {
     public let velocity: Float
     /// True when a visual dot changed the label the sound alone would have given.
     public let byDot: Bool
+    /// True when the owner added or relabelled this hit by hand.
+    public let edited: Bool
 
-    public init(instrument: DrumInstrument, frame: Int64, velocity: Float, byDot: Bool = false) {
+    public init(instrument: DrumInstrument, frame: Int64, velocity: Float, byDot: Bool = false, edited: Bool = false) {
         self.instrument = instrument
         self.frame = frame
         self.velocity = velocity
         self.byDot = byDot
+        self.edited = edited
+    }
+}
+
+/// The owner's corrections to one take's hits: removed, relabelled and added hits. Detected hits are
+/// matched by position within 10 ms, so edits survive small shifts when settings change.
+public struct HitEdits: Codable, Equatable, Sendable {
+    public var removed: [Int64] = []
+    public var relabeled: [Int64: DrumInstrument] = [:]
+    public var added: [DetectedHit] = []
+
+    public init() {}
+
+    public var isEmpty: Bool { removed.isEmpty && relabeled.isEmpty && added.isEmpty }
+    public var count: Int { removed.count + relabeled.count + added.count }
+
+    public func apply(to hits: [DetectedHit], sampleRate: Double) -> [DetectedHit] {
+        let tolerance = Int64(0.01 * sampleRate)
+        func near(_ a: Int64, _ b: Int64) -> Bool { abs(a - b) <= tolerance }
+        var out: [DetectedHit] = []
+        for hit in hits {
+            if removed.contains(where: { near($0, hit.frame) }) { continue }
+            if let key = relabeled.keys.first(where: { near($0, hit.frame) }), let label = relabeled[key] {
+                out.append(DetectedHit(instrument: label, frame: hit.frame, velocity: hit.velocity, byDot: hit.byDot, edited: true))
+            } else {
+                out.append(hit)
+            }
+        }
+        out += added
+        return out.sorted { $0.frame < $1.frame }
+    }
+
+    /// Removes a hit: a hand-added one is dropped from `added`; a detected one is remembered as removed.
+    public mutating func remove(_ hit: DetectedHit) {
+        if let i = added.firstIndex(of: hit) { added.remove(at: i); return }
+        relabeled[hit.frame] = nil
+        removed.append(hit.frame)
+    }
+
+    public mutating func relabel(_ hit: DetectedHit, to instrument: DrumInstrument) {
+        if let i = added.firstIndex(of: hit) {
+            added[i] = DetectedHit(instrument: instrument, frame: hit.frame, velocity: hit.velocity, edited: true)
+        } else {
+            relabeled[hit.frame] = instrument
+        }
+    }
+
+    public mutating func add(_ instrument: DrumInstrument, frame: Int64, velocity: Float = 0.8) {
+        added.append(DetectedHit(instrument: instrument, frame: frame, velocity: velocity, edited: true))
     }
 }
 
@@ -586,6 +637,8 @@ public struct HitAnalysis: Sendable {
             let band: [Float]; let window: Int; let lag: Int; let sensitivity: Float
             let candidates: [DrumInstrument]; let primary: DrumInstrument?
             var minPresence: Float = 0
+            /// Any-sound detector: a hit only counts when a dot moved clearly (pots, pans, anything).
+            var dotOnly = false
         }
         var detectors = [
             Detector(band: low, window: 16, lag: 6, sensitivity: settings[.kick].sensitivity,
@@ -602,10 +655,21 @@ public struct HitAnalysis: Sendable {
                                       candidates: [.snare] + allCymbals, primary: nil))
         }
 
+        if let dots, !dots.isEmpty {
+            detectors.append(Detector(band: full, window: 4, lag: 3, sensitivity: dots.anySoundSensitivity,
+                                      candidates: dots.instruments, primary: nil, dotOnly: true))
+        }
+
         var all: [DetectedHit] = []
         for d in detectors {
             for onset in onsets(band: d.band, window: d.window, lag: d.lag, sensitivity: d.sensitivity,
                                 minPresence: d.minPresence) {
+                if d.dotOnly {
+                    guard let dots, let voted = dots.vote(atAudioSeconds: Double(onset.frame) / sampleRate, among: d.candidates),
+                          settings.isActive(voted) else { continue }
+                    all.append(DetectedHit(instrument: voted, frame: onset.frame, velocity: onset.velocity, byDot: true))
+                    continue
+                }
                 let sound = classify(frame: onset.frame, candidates: d.candidates, primary: d.primary,
                                      calibration: calibration)
                 var chosen = sound.label
@@ -630,6 +694,32 @@ public struct HitAnalysis: Sendable {
             result.append(hit)
         }
         return result
+    }
+}
+
+/// What the Hits timeline's waveform shows.
+public enum WaveSource: String, CaseIterable, Identifiable, Sendable {
+    case mix = "Mix"
+    case kick = "Kick stem"
+    case snare = "Snare stem"
+    case toms = "Toms band"
+    case cymbals = "Cymbals band"
+    public var id: Self { self }
+}
+
+extension HitAnalysis {
+    /// Seconds per envelope value (one 64-sample hop).
+    public var hopSeconds: Double { Double(Self.hopSize) / sampleRate }
+
+    /// Per-hop level of the chosen source, for drawing a waveform with the trigger markers on it.
+    public func envelope(_ source: WaveSource) -> [Float] {
+        switch source {
+        case .mix: return full
+        case .kick: return low
+        case .snare: return high
+        case .toms: return sum([1, 2, 3])
+        case .cymbals: return sum([6, 7])
+        }
     }
 }
 
@@ -875,3 +965,7 @@ public struct SampleLayer: Sendable {
 // found kicks on every snare in a snare-only take).
 // 2026-11-28 — Claude (Claude Code), owner-approved ("add metal snare and kick samples"): Metal and Metal Tight
 // kicks (beater click), Metal and Metal Ring snares.
+// 2026-11-28 — Claude (Claude Code), owner-approved ("triggering timeline to reconcile", "pots and pans"): HitEdits
+// (remove/relabel/add, matched within 10 ms), DetectedHit.edited, any-sound detector labelled only by dots.
+// 2026-11-28 — Claude (Claude Code), owner-approved ("see where it's triggering on the peaks"): WaveSource and
+// HitAnalysis.envelope for the Hits timeline waveform.

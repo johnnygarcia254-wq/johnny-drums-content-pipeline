@@ -6,6 +6,7 @@ import DrumReelsCore
 enum Tool: String, CaseIterable, Identifiable {
     case kit = "Kit"
     case triggers = "Triggers"
+    case hits = "Hits"
     case sync = "Sync"
     var id: Self { self }
 
@@ -13,6 +14,7 @@ enum Tool: String, CaseIterable, Identifiable {
         switch self {
         case .kit: return "slider.horizontal.3"
         case .triggers: return "target"
+        case .hits: return "chart.bar.xaxis"
         case .sync: return "waveform"
         }
     }
@@ -38,6 +40,7 @@ struct ContentView: View {
                 switch tool {
                 case .kit: KitPanel()
                 case .triggers: TriggersPanel()
+                case .hits: HitsPanel()
                 case .sync: SyncPanel(onExport: export)
                 }
             }
@@ -258,3 +261,4 @@ struct ContentView: View {
 // 2026-11-28 — Claude (Claude Code), owner-approved: added the Triggers tool (1B) and hit marks on the timeline.
 // 2026-11-28 — Claude (Claude Code), owner-approved: timeline ticks put kick and toms low, snare and cymbals high.
 // 2026-11-28 — Claude (Claude Code), owner-approved: visual dots drawn over the video (DotsOverlay).
+// 2026-11-28 — Claude (Claude Code), owner-approved: Hits tool in the bottom bar.
