@@ -220,7 +220,7 @@ struct HitsPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("\(pick.instrument.label) · \(preciseTime(seconds)) · strength \(Int(pick.velocity * 100))%")
                     .font(.subheadline.weight(.semibold).monospacedDigit())
-                Text(pick.edited ? "Set by you" : pick.fromMovement ? "Fired by movement in its dot" : pick.byDot ? "Decided by a dot" : "Found by sound")
+                Text(pick.edited ? "Set by you" : pick.fromMovement ? "Found by its dot (stroke seen, matched to the sound)" : pick.byDot ? "Decided by a dot" : "Found by sound")
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
                 HStack(spacing: 8) {
@@ -299,3 +299,4 @@ struct HitsPanel: View {
 // 2026-11-28 — Claude (Claude Code), owner-approved ("triggering timeline to reconcile", "see where it's
 // triggering on the peaks"): new file — Hits tool with waveform + trigger markers, per-drum lanes, inspect/fix/add.
 // 2026-11-28 — Claude (Claude Code), owner-approved: hollow ticks and inspector text for movement-fired hits.
+// 2026-11-28 — Claude (Claude Code), owner-approved: inspector wording for dot-found strokes.

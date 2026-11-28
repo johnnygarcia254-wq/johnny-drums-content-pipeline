@@ -17,20 +17,25 @@ public struct VisualZone: Codable, Equatable, Sendable, Identifiable {
     /// Fire on movement alone: a clear strike in the dot triggers even with no sound (timing snaps to a
     /// sound within 40 ms when there is one, else video timing, about one frame).
     public var videoOnly: Bool
+    /// Catch fast notes (hybrid): every stroke the dot sees is checked against the drum's own sound within
+    /// 25 ms; a small sound bump there becomes a hit, even when it is too quiet or too close to the previous
+    /// hit for the sound detector alone (fast fills, ghost notes). No bump, no hit.
+    public var catchFastNotes: Bool
 
     public var id: DrumInstrument { instrument }
 
     public init(instrument: DrumInstrument, x: Float, y: Float, radius: Float = 0.08, enabled: Bool = true,
-                videoOnly: Bool = false) {
+                videoOnly: Bool = false, catchFastNotes: Bool = false) {
         self.instrument = instrument
         self.x = x
         self.y = y
         self.radius = radius
         self.enabled = enabled
         self.videoOnly = videoOnly
+        self.catchFastNotes = catchFastNotes
     }
 
-    enum CodingKeys: String, CodingKey { case instrument, x, y, radius, enabled, videoOnly }
+    enum CodingKeys: String, CodingKey { case instrument, x, y, radius, enabled, videoOnly, catchFastNotes }
 
     /// Dots saved before `videoOnly` existed still load.
     public init(from decoder: Decoder) throws {
@@ -41,6 +46,7 @@ public struct VisualZone: Codable, Equatable, Sendable, Identifiable {
         radius = try c.decodeIfPresent(Float.self, forKey: .radius) ?? 0.08
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         videoOnly = try c.decodeIfPresent(Bool.self, forKey: .videoOnly) ?? false
+        catchFastNotes = try c.decodeIfPresent(Bool.self, forKey: .catchFastNotes) ?? false
     }
 }
 
@@ -204,6 +210,7 @@ public struct DotEvidence: Sendable {
         let motion: [Float]
         let typical: Float
         let videoOnly: Bool
+        let catchFastNotes: Bool
     }
 
     let times: [Double]
@@ -219,7 +226,8 @@ public struct DotEvidence: Sendable {
             let motion = grid.motion(in: zone)
             let sorted = motion.sorted()
             let median = sorted.isEmpty ? 0 : sorted[sorted.count / 2]
-            return Zone(instrument: zone.instrument, motion: motion, typical: max(median, 0.5), videoOnly: zone.videoOnly)
+            return Zone(instrument: zone.instrument, motion: motion, typical: max(median, 0.5), videoOnly: zone.videoOnly,
+                        catchFastNotes: zone.catchFastNotes)
         }
         self.audioStartSeconds = audioStartSeconds
         // Sensitivity 0 → movement must be 6× the dot's usual; 100 → 1.5×.
@@ -230,12 +238,13 @@ public struct DotEvidence: Sendable {
 
     public var instruments: [DrumInstrument] { zones.map(\.instrument) }
 
-    /// Strikes seen by "fire on movement alone" dots: (drum, audio-file seconds, strength 0...1). A strike is
-    /// a local peak of the dot's movement at least `threshold` × its usual movement, at most one per 80 ms;
-    /// its time is the middle of the two frames that changed.
-    public func movementStrikes() -> [(instrument: DrumInstrument, audioSeconds: Double, strength: Float)] {
-        var out: [(instrument: DrumInstrument, audioSeconds: Double, strength: Float)] = []
-        for zone in zones where zone.videoOnly {
+    /// Strikes seen by dots set to "fire on movement alone" or "catch fast notes": (drum, audio-file seconds,
+    /// strength 0...1, whether movement alone may fire without sound). A strike is a local peak of the dot's
+    /// movement at least `threshold` × its usual movement, at most one per 45 ms; its time is the middle of
+    /// the two frames that changed.
+    public func movementStrikes() -> [(instrument: DrumInstrument, audioSeconds: Double, strength: Float, videoOnly: Bool)] {
+        var out: [(instrument: DrumInstrument, audioSeconds: Double, strength: Float, videoOnly: Bool)] = []
+        for zone in zones where zone.videoOnly || zone.catchFastNotes {
             let m = zone.motion
             guard m.count > 2, m.count == times.count else { continue }
             var last = -Double.infinity
@@ -243,9 +252,9 @@ public struct DotEvidence: Sendable {
                 let ratio = m[f] / zone.typical
                 guard ratio >= threshold, m[f] >= m[f - 1], m[f] > m[f + 1] else { continue }
                 let t = (times[f] + times[f - 1]) / 2
-                guard t - last >= 0.08 else { continue }
+                guard t - last >= 0.045 else { continue }
                 last = t
-                out.append((zone.instrument, t - audioStartSeconds, min(1, max(0.3, ratio / (threshold * 3)))))
+                out.append((zone.instrument, t - audioStartSeconds, min(1, max(0.3, ratio / (threshold * 3))), zone.videoOnly))
             }
         }
         return out
@@ -288,3 +297,5 @@ public struct DotEvidence: Sendable {
 // (backward-compatible decoding) and movementStrikes().
 // 2026-11-28 — Claude (Claude Code), owner-approved: DotSettings loads saves from older versions (cloud run #15
 // showed v0.9/v0.10 dots would have been dropped after updating).
+// 2026-11-28 — Claude (Claude Code), owner-approved ("hybrid ... fast 16th notes"): catchFastNotes per dot;
+// strikes for both modes, at most one per 45 ms.

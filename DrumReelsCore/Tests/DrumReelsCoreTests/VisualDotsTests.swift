@@ -133,6 +133,47 @@ final class VisualDotsTests: XCTestCase {
         XCTAssertFalse(off.contains { $0.fromMovement }, "movement-only firing must be off when the switch is off")
     }
 
+    /// The owner's report: fast snare fills lose their quieter 16th notes. Sixteen notes 60 ms apart (16ths
+    /// at 250 BPM), accents on every fourth, the rest at a quarter of the level. Sound alone finds only the
+    /// accents; with a "catch fast notes" dot (60 fps video), nearly every note is found, each within 2 ms.
+    func testCatchFastNotesFindsAFastFill() {
+        let snare = SampleBank.sample(.snare, sampleRate: rate)
+        var x = [Float](repeating: 0, count: Int(4 * rate))
+        var seed: UInt32 = 7
+        for i in x.indices {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            x[i] = (Float(seed) / Float(UInt32.max) * 2 - 1) * 0.001
+        }
+        let fill = (0..<16).map { 1.5 + 0.06 * Double($0) }
+        var strokes: [(Double, Float)] = [(0.5, 1), (1.0, 1)]
+        for (i, t) in fill.enumerated() { strokes.append((t, i % 4 == 0 ? 1 : 0.25)) }
+        for (t, gain) in strokes {
+            let start = Int(t * rate)
+            for j in 0..<snare.count where start + j < x.count { x[start + j] += gain * snare[j] }
+        }
+        let analysis = HitAnalysis(mono: x, sampleRate: rate)
+        func found(_ hits: [DetectedHit]) -> Int {
+            fill.filter { t in hits.contains { $0.instrument == .snare && abs(Double($0.frame) / rate - t) < 0.002 } }.count
+        }
+        let soundOnly = analysis.hits(settings: TriggerSettings())
+        XCTAssertLessThanOrEqual(found(soundOnly), 6, "sound alone should miss most quiet fill notes (the reported problem)")
+
+        let columns = 36, rows = 20, fps = 60.0
+        let frameCount = Int(4 * fps)
+        var frames = [UInt8](repeating: 90, count: frameCount * columns * rows)
+        for (t, _) in strokes {   // the stick lands in the dot at every stroke
+            let f = Int((t * fps).rounded())
+            for j in 8...12 { for i in 14...18 { frames[f * columns * rows + j * columns + i] = 230 } }
+        }
+        let grid = MotionGrid(columns: columns, rows: rows, times: (0..<frameCount).map { Double($0) / fps }, frames: frames)
+        var dots = DotSettings()
+        dots.setZone(VisualZone(instrument: .snare, x: 16.5 / Float(columns), y: 10.5 / Float(rows), catchFastNotes: true))
+        let hybrid = analysis.hits(settings: TriggerSettings(), dots: DotEvidence(grid: grid, settings: dots, audioStartSeconds: 0))
+        XCTAssertGreaterThanOrEqual(found(hybrid), 15, "hybrid found \(found(hybrid))/16 fill notes")
+        let snares = hybrid.filter { $0.instrument == .snare }
+        XCTAssertLessThanOrEqual(snares.count, strokes.count + 1, "no pile of extra snares: \(snares.map { Double($0.frame) / rate })")
+    }
+
     func testOldSavedDotsStillLoad() throws {
         let json = #"{"zones":[{"instrument":"snare","x":0.3,"y":0.4,"radius":0.1,"enabled":true}],"sensitivity":50,"dotDecides":true}"#
         let dots = try JSONDecoder().decode(DotSettings.self, from: Data(json.utf8))
@@ -161,3 +202,4 @@ final class VisualDotsTests: XCTestCase {
 // 2026-11-28 — Claude (Claude Code), owner-approved: also checks a snare-only take gives no kicks (presence floor).
 // 2026-11-28 — Claude (Claude Code), owner-approved: any-sound (pots and pans) dot test.
 // 2026-11-28 — Claude (Claude Code), owner-approved: movement-alone firing test and old-dot loading test.
+// 2026-11-28 — Claude (Claude Code), owner-approved: fast-fill test for the "catch fast notes" hybrid.

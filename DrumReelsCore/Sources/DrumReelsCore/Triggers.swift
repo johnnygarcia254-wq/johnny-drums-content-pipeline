@@ -616,6 +616,44 @@ public struct HitAnalysis: Sendable {
         return (best ?? primary, best != nil && bestDistance <= Self.rejectDistance)
     }
 
+    /// The stem a drum's sound is looked for in: kick and snare their detection stems, toms and cymbals
+    /// their bank bands, with matching smoothing.
+    private func detectionStem(for instrument: DrumInstrument) -> (band: [Float], window: Int, lag: Int) {
+        switch instrument {
+        case .kick: return (low, 16, 6)
+        case .snare: return (high, 4, 3)
+        case .tom1, .tom2, .tom3, .tom4: return (sum([1, 2, 3]), 8, 4)
+        case .crash, .ride1, .ride2, .hihat: return (sum([6, 7]), 4, 3)
+        }
+    }
+
+    private func stemRise(_ band: [Float], window: Int, lag: Int) -> (rise: [Float], reference: Float) {
+        let r = rise(of: band, window: window, lag: lag)
+        let positive = r.filter { $0 > 0 }.sorted()
+        let reference = positive.isEmpty ? 0 : positive[min(positive.count - 1, Int(Double(positive.count) * 0.999))]
+        return (r, reference)
+    }
+
+    /// The onset frame of the strongest local bump (at least 2% of the stem's reference rise) within 25 ms of
+    /// `seconds`, ignoring bumps 2–30 ms after a hit already in `taken` (that hit's ring). Nil if none.
+    private func snap(_ seconds: Double, stem: (rise: [Float], reference: Float), taken: [Int64], floor: Float) -> Int64? {
+        let r = stem.rise
+        guard stem.reference > 0, r.count > 3 else { return nil }
+        let lo = max(1, Int((seconds - 0.025) * sampleRate) / Self.hopSize)
+        let hi = min(r.count - 2, Int((seconds + 0.025) * sampleRate) / Self.hopSize)
+        guard lo <= hi else { return nil }
+        let ringFrom = Int64(0.002 * sampleRate), ringTo = Int64(0.03 * sampleRate)
+        var best: Int64?
+        var bestRise: Float = 0
+        for h in lo...hi where r[h] > 0.02 * stem.reference && r[h] >= r[h - 1] && r[h] > r[h + 1]
+            && full[min(full.count - 1, h + 3)] >= floor {
+            let frame = Int64(onsetHop(from: max(0, h - 10), to: min(r.count - 1, h + 2)) * Self.hopSize)
+            if taken.contains(where: { frame - $0 > ringFrom && frame - $0 < ringTo }) { continue }
+            if r[h] > bestRise { bestRise = r[h]; best = frame }
+        }
+        return best
+    }
+
     // MARK: Hits
 
     /// Kick or snare from its own detector, unlabelled (kept for the untaught case and the tests).
@@ -688,22 +726,36 @@ public struct HitAnalysis: Sendable {
                 all.append(DetectedHit(instrument: label, frame: onset.frame, velocity: onset.velocity, byDot: byDot))
             }
         }
-        // "Fire on movement alone" dots: each clear strike triggers, snapped to any sound onset within 40 ms.
+        // Dot strokes ("catch fast notes" and "fire on movement alone"): each stroke the dot sees is matched
+        // to the strongest bump in that drum's own sound within 25 ms, skipping the ring just after hits
+        // already found (dry run: 96/96 strokes of a fast 16th fill landed within 2 ms). With no bump, a
+        // "movement alone" dot still fires on video timing; a "catch fast notes" dot does not.
         if let dots {
             let strikes = dots.movementStrikes()
             if !strikes.isEmpty {
-                // Only real sounds count for snapping: at least 4× the take's median level (not background hiss).
+                var stems: [DrumInstrument: (rise: [Float], reference: Float)] = [:]
+                let fullStem = stemRise(full, window: 4, lag: 3)
+                let near = Int64(0.03 * sampleRate)
+                // Bumps must be real sound, at least 4x the take's median level (not background hiss).
                 let floor = full.isEmpty ? 0 : full.sorted()[full.count / 2] * 4
-                let sounds = onsets(band: full, window: 4, lag: 3, sensitivity: dots.anySoundSensitivity)
-                    .filter { full[min(full.count - 1, $0.hop + 3)] >= floor }
-                    .map(\.frame)
-                let snap = Int64(0.04 * sampleRate)
                 for strike in strikes where settings.isActive(strike.instrument) && strike.audioSeconds >= 0 {
-                    var frame = Int64(strike.audioSeconds * sampleRate)
-                    if let nearest = sounds.min(by: { abs($0 - frame) < abs($1 - frame) }), abs(nearest - frame) <= snap {
-                        frame = nearest
+                    let instrument = strike.instrument
+                    let strikeFrame = Int64(strike.audioSeconds * sampleRate)
+                    let taken = all.filter { $0.instrument == instrument }.map(\.frame)
+                    if taken.contains(where: { abs($0 - strikeFrame) <= near }) { continue }   // already a hit there
+                    let stem: (rise: [Float], reference: Float)
+                    if let cached = stems[instrument] {
+                        stem = cached
+                    } else {
+                        let d = detectionStem(for: instrument)
+                        stem = stemRise(d.band, window: d.window, lag: d.lag)
+                        stems[instrument] = stem
                     }
-                    all.append(DetectedHit(instrument: strike.instrument, frame: frame, velocity: strike.strength,
+                    var frame = snap(strike.audioSeconds, stem: stem, taken: taken, floor: floor)
+                    if frame == nil { frame = snap(strike.audioSeconds, stem: fullStem, taken: taken, floor: floor) }
+                    if frame == nil, strike.videoOnly { frame = strikeFrame }
+                    guard let frame else { continue }
+                    all.append(DetectedHit(instrument: instrument, frame: frame, velocity: strike.strength,
                                            byDot: true, fromMovement: true))
                 }
             }
@@ -997,3 +1049,5 @@ public struct SampleLayer: Sendable {
 // HitAnalysis.envelope for the Hits timeline waveform.
 // 2026-11-28 — Claude (Claude Code), owner-approved: movement-only dot hits (snapped to sound within 40 ms);
 // DetectedHit.fromMovement.
+// 2026-11-28 — Claude (Claude Code), owner-approved: dot strokes snap to the strongest bump in the drum's own
+// stem within 25 ms (skipping the ring after found hits); "catch fast notes" needs that bump, "movement alone" does not.

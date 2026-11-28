@@ -33,8 +33,8 @@ targets:
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         # AltStore refuses an app whose Info.plist has no version.
-        MARKETING_VERSION: "0.12"
-        CURRENT_PROJECT_VERSION: "12"
+        MARKETING_VERSION: "0.13"
+        CURRENT_PROJECT_VERSION: "13"
 
 # 2026-11-27 — Claude (Claude Code), owner-approved: added MARKETING_VERSION and
 # CURRENT_PROJECT_VERSION (the first build had no version and AltStore rejected it).
@@ -48,3 +48,4 @@ targets:
 # 2026-11-28 — Claude (Claude Code), owner-approved: version 0.10 (10) for metal samples and the kick dot.
 # 2026-11-28 — Claude (Claude Code), owner-approved: version 0.11 (11) for the Hits timeline and movable dots.
 # 2026-11-28 — Claude (Claude Code), owner-approved: version 0.12 (12) for movement-only dot firing.
+# 2026-11-28 — Claude (Claude Code), owner-approved: version 0.13 (13) for the fast-notes hybrid.

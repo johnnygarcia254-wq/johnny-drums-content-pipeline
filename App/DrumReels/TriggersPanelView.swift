@@ -181,6 +181,17 @@ struct TriggersPanel: View {
                                 if var z = model.dots.zone(for: instrument) { z.radius = value / 100; model.dots.setZone(z) }
                             }),
                           range: 3...25, format: "%.0f")
+                ToggleRow(label: "Catch fast notes",
+                          isOn: Binding(
+                            get: { model.dots.zone(for: instrument)?.catchFastNotes ?? false },
+                            set: { value in
+                                if var z = model.dots.zone(for: instrument) { z.catchFastNotes = value; model.dots.setZone(z) }
+                            }))
+                if model.dots.zone(for: instrument)?.catchFastNotes == true {
+                    Text("Every stroke this dot sees is checked against the \(instrument.label.lowercased())'s sound, so quiet and fast notes (16th fills, ghost notes) are caught, landing exactly on the sound. Strokes with no sound are ignored. Film at 60 fps for the fastest fills.")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
                 ToggleRow(label: "Fire on movement alone",
                           isOn: Binding(
                             get: { model.dots.zone(for: instrument)?.videoOnly ?? false },
@@ -370,3 +381,4 @@ struct TriggersPanel: View {
 // 2026-11-28 — Claude (Claude Code), owner-approved: Kick dot (place by the beater) added to the Dots tab.
 // 2026-11-28 — Claude (Claude Code), owner-approved: dots for all ten drum slots and the any-sound sensitivity.
 // 2026-11-28 — Claude (Claude Code), owner-approved: per-dot "Fire on movement alone" switch.
+// 2026-11-28 — Claude (Claude Code), owner-approved: per-dot "Catch fast notes" switch.
