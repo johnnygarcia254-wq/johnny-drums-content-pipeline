@@ -113,7 +113,7 @@ final class ProjectModel {
             // Only resume a real earlier position. The completion-handler seek throws (and aborts
             // the app) when the new item is not ready to play yet; this form waits for it instead.
             if hadItem, resumeAt.isNumeric, resumeAt > .zero {
-                player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero)
+                resume(at: resumeAt)
             }
             if wasPlaying { player.play() }
             preview = newPreview
@@ -123,6 +123,12 @@ final class ProjectModel {
         } catch {
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    /// Synchronous on purpose: inside an async function Swift would pick the async `seek`
+    /// overload, which is the completion-handler form that throws before the item is ready.
+    private func resume(at time: CMTime) {
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     // MARK: Export
@@ -172,3 +178,5 @@ private extension ProjectModel.Phase {
 
 // 2026-11-27 — Claude (Claude Code), owner-approved: renderOnce only resumes a real earlier
 // position and uses the seek form without a completion handler (the first import crashed on iPhone).
+// 2026-11-27 — Claude (Claude Code), owner-approved: moved that seek into the synchronous resume(at:)
+// helper (cloud run #3 failed to compile: the async overload was chosen).
