@@ -106,10 +106,15 @@ final class ProjectModel {
             }.value
             let newPreview = try await PreviewBuilder.build(sourceURL: project.originalURL, processedAudioURL: result.fileURL,
                                                             audioStart: extracted.startTime)
+            let hadItem = player.currentItem != nil
             let resumeAt = player.currentTime()
             let wasPlaying = player.rate != 0
             player.replaceCurrentItem(with: newPreview.makePlayerItem(mode: listenMode))
-            _ = await player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero)
+            // Only resume a real earlier position. The completion-handler seek throws (and aborts
+            // the app) when the new item is not ready to play yet; this form waits for it instead.
+            if hadItem, resumeAt.isNumeric, resumeAt > .zero {
+                player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
             if wasPlaying { player.play() }
             preview = newPreview
             render = result
@@ -164,3 +169,6 @@ final class ProjectModel {
 private extension ProjectModel.Phase {
     var isBusyExporting: Bool { if case .exporting = self { return true } else { return false } }
 }
+
+// 2026-11-27 — Claude (Claude Code), owner-approved: renderOnce only resumes a real earlier
+// position and uses the seek form without a completion handler (the first import crashed on iPhone).
