@@ -65,6 +65,33 @@ final class TriggerTests: XCTestCase {
         XCTAssertEqual(moved.detectionBand(for: .snare), body)
     }
 
+    /// Five distinct, usable kick and snare samples, and the layer plays the chosen one.
+    func testKickAndSnareVariants() {
+        for instrument in [DrumInstrument.kick, .snare] {
+            XCTAssertEqual(SampleBank.variantNames(for: instrument).count, 5)
+            var seen: [[Float]] = []
+            for variant in 0..<5 {
+                let s = SampleBank.sample(instrument, variant: variant, sampleRate: rate)
+                XCTAssertGreaterThan(s.count, Int(0.1 * rate), "\(instrument) \(variant) too short")
+                let peak = s.map { abs($0) }.max() ?? 0
+                XCTAssertEqual(peak, 0.9, accuracy: 0.01, "\(instrument) \(variant) peak")
+                XCTAssertFalse(s.contains { !$0.isFinite }, "\(instrument) \(variant) has a bad sample")
+                XCTAssertFalse(seen.contains(s), "\(instrument) \(variant) duplicates another variant")
+                seen.append(s)
+            }
+        }
+        XCTAssertEqual(SampleBank.sample(.kick, sampleRate: rate), SampleBank.sample(.kick, variant: 0, sampleRate: rate))
+
+        var settings = TriggerSettings()
+        settings[.snare].blend = 100
+        settings[.snare].sampleVariant = 3
+        let layer = SampleLayer(hits: [DetectedHit(instrument: .snare, frame: 0, velocity: 1)], settings: settings, sampleRate: rate)
+        let rimshot = SampleBank.sample(.snare, variant: 3, sampleRate: rate)
+        var out = [Float](repeating: 0, count: rimshot.count)
+        out.withUnsafeMutableBufferPointer { layer.add(into: $0.baseAddress!, startFrame: 0, count: $0.count) }
+        XCTAssertEqual(out, rimshot, "the layer must play the chosen variant")
+    }
+
     func testSampleLayerPlacesSampleAtItsFrameAcrossBlocks() {
         var settings = TriggerSettings()
         settings[.kick].blend = 100
@@ -137,3 +164,4 @@ final class TriggerTests: XCTestCase {
 // 2026-11-28 — Claude (Claude Code), owner-approved: 1C test (teach from the playhead, label all ten drums,
 // group switch); settings use the per-drum subscript.
 // 2026-11-28 — Claude (Claude Code), owner-approved: test for retuning kick/snare detection stems and the separation measure.
+// 2026-11-28 — Claude (Claude Code), owner-approved: test for the five kick and snare variants.

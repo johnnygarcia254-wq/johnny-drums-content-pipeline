@@ -150,6 +150,19 @@ struct TriggersPanel: View {
             .frame(minHeight: 44)
             Group {
                 if instrument.group == .kickSnare {
+                    HStack {
+                        Text("Sample").font(.subheadline)
+                        Spacer()
+                        Picker("Sample", selection: settings.sampleVariant) {
+                            ForEach(Array(SampleBank.variantNames(for: instrument).enumerated()), id: \.offset) { item in
+                                Text(item.element).tag(item.offset)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(Theme.bone)
+                        .accessibilityLabel("\(instrument.label) sample")
+                    }
+                    .frame(minHeight: 44)
                     SliderRow(label: "Sensitivity", value: settings.sensitivity, range: 0...100, format: "%.0f %%")
                 }
                 SliderRow(label: "Blend", value: settings.blend, range: 0...100, format: "%.0f %%")
@@ -240,3 +253,4 @@ struct TriggersPanel: View {
 // and sensitivity, Teach from the playhead, forget taught sounds.
 // 2026-11-28 — Claude (Claude Code), owner-approved: kick/snare "Detection filter (not heard)" section with
 // low/high cut, separation meter and reset.
+// 2026-11-28 — Claude (Claude Code), owner-approved: Sample picker (5 kicks, 5 snares) on the Kick and Snare rows.

@@ -84,6 +84,8 @@ public struct TriggerChannelSettings: Codable, Equatable, Sendable {
     /// Kick and snare only: owner-tuned detection stem edges in Hz (nil = the drum's default).
     public var detectionLow: Float?
     public var detectionHigh: Float?
+    /// Which built-in sample to trigger (kick and snare: 0...4, see SampleBank.variantNames).
+    public var sampleVariant = 0
 
     public init() {}
 }
@@ -606,8 +608,21 @@ public struct HitAnalysis: Sendable {
 // MARK: - Built-in samples
 
 /// Simple synthesized drum sounds (no downloads or licensing). Deterministic.
+/// Kick and snare have five variants each; variant 0 is the original sound.
 public enum SampleBank {
-    public static func sample(_ instrument: DrumInstrument, sampleRate: Double) -> [Float] {
+    public static let kickNames = ["Punch", "Deep", "Tight", "808", "Vintage"]
+    public static let snareNames = ["Crack", "Fat", "Tight", "Rimshot", "Lo-fi"]
+
+    /// The selectable sample names for a drum (one built-in sound for the others).
+    public static func variantNames(for instrument: DrumInstrument) -> [String] {
+        switch instrument {
+        case .kick: return kickNames
+        case .snare: return snareNames
+        default: return ["Built-in"]
+        }
+    }
+
+    public static func sample(_ instrument: DrumInstrument, variant: Int = 0, sampleRate: Double) -> [Float] {
         var seed = UInt32(0x1234 + 0x101 * (DrumInstrument.allCases.firstIndex(of: instrument) ?? 0))
         func noise() -> Float {
             seed = seed &* 1_664_525 &+ 1_013_904_223
@@ -644,19 +659,59 @@ public enum SampleBank {
             }
         }
 
-        var out: [Float]
-        switch instrument {
-        case .kick:
-            out = pitched(0.45, from: 120, to: 45, glide: 0.03, decay: 0.18, click: 0.15)
-        case .snare:
+        /// Snare: decaying body tones plus first-difference noise (the wires), optional stick click.
+        func snare(_ seconds: Double, tones: [(freq: Double, level: Double, decay: Double)],
+                   noiseLevel: Double, noiseDecay: Double, click: Double = 0) -> [Float] {
             var previous: Float = 0
-            out = make(0.3) { t in
+            return make(seconds) { t in
                 let white = noise()
                 let bright = white - previous   // first difference: tilts the noise toward the wires
                 previous = white
-                let body = 0.5 * sin(2 * Double.pi * 185 * t) * exp(-t / 0.06)
-                    + 0.3 * sin(2 * Double.pi * 330 * t) * exp(-t / 0.04)
-                return body + 0.7 * Double(bright) * exp(-t / 0.11)
+                var body = 0.0
+                for tone in tones { body += tone.level * sin(2 * Double.pi * tone.freq * t) * exp(-t / tone.decay) }
+                var v = body + noiseLevel * Double(bright) * exp(-t / noiseDecay)
+                if click > 0, t < 0.003 { v += click * exp(-t / 0.0007) }
+                return v
+            }
+        }
+
+        var out: [Float]
+        switch instrument {
+        case .kick:
+            switch variant {
+            case 1:   // Deep: low, long boom
+                out = pitched(0.8, from: 90, to: 40, glide: 0.05, decay: 0.35, click: 0.05)
+            case 2:   // Tight: short, clicky
+                out = pitched(0.25, from: 160, to: 60, glide: 0.015, decay: 0.07, click: 0.3)
+            case 3:   // 808: long sub tone, gently saturated
+                out = pitched(1.2, from: 70, to: 48, glide: 0.02, decay: 0.5, click: 0.02).map { Float(tanh(1.8 * Double($0))) }
+            case 4:   // Vintage: rounder, softened top
+                var lp: Float = 0
+                out = pitched(0.5, from: 110, to: 55, glide: 0.04, decay: 0.15, click: 0.1).map { (x: Float) -> Float in
+                    lp += 0.3 * (x - lp)
+                    return lp
+                }
+            default:  // Punch (original)
+                out = pitched(0.45, from: 120, to: 45, glide: 0.03, decay: 0.18, click: 0.15)
+            }
+        case .snare:
+            switch variant {
+            case 1:   // Fat: lower, longer body and wires
+                out = snare(0.4, tones: [(160, 0.7, 0.09), (280, 0.3, 0.06)], noiseLevel: 0.6, noiseDecay: 0.16)
+            case 2:   // Tight: high, short
+                out = snare(0.2, tones: [(240, 0.5, 0.03)], noiseLevel: 0.8, noiseDecay: 0.06)
+            case 3:   // Rimshot: ringing high tones and a stick click
+                out = snare(0.25, tones: [(450, 0.8, 0.02), (900, 0.4, 0.015)], noiseLevel: 0.4, noiseDecay: 0.05, click: 0.6)
+            case 4:   // Lo-fi: the original, then 6-bit and sample-and-hold every 4 samples
+                let source = snare(0.3, tones: [(185, 0.5, 0.06), (330, 0.3, 0.04)], noiseLevel: 0.7, noiseDecay: 0.11)
+                let peak = max(source.map { abs($0) }.max() ?? 1, 1e-6)
+                var held: Float = 0
+                out = source.enumerated().map { (pair: (offset: Int, element: Float)) -> Float in
+                    if pair.offset % 4 == 0 { held = (pair.element / peak * 31).rounded() / 31 * peak }
+                    return held
+                }
+            default:  // Crack (original)
+                out = snare(0.3, tones: [(185, 0.5, 0.06), (330, 0.3, 0.04)], noiseLevel: 0.7, noiseDecay: 0.11)
             }
         case .tom1: out = pitched(0.7, from: 230, to: 190, glide: 0.05, decay: 0.18, click: 0.1)
         case .tom2: out = pitched(0.7, from: 180, to: 150, glide: 0.05, decay: 0.22, click: 0.1)
@@ -697,18 +752,27 @@ public struct SampleLayer: Sendable {
     let maxLength: Int
 
     public init(hits: [DetectedHit], settings: TriggerSettings, sampleRate: Double) {
-        let instruments = DrumInstrument.allCases
-        let used = Set(hits.map(\.instrument))
-        // Only synthesize the sounds that are actually used.
-        samples = instruments.map { used.contains($0) ? SampleBank.sample($0, sampleRate: sampleRate) : [] }
-        maxLength = samples.map(\.count).max() ?? 0
-        events = hits.compactMap { hit in
+        // Only synthesize the sounds that are actually used, once per drum and chosen variant.
+        var sounds: [[Float]] = []
+        var indexOf: [String: Int] = [:]
+        var built: [Event] = []
+        for hit in hits {
             let channel = settings[hit.instrument]
-            guard settings.isActive(hit.instrument), channel.blend > 0,
-                  let index = instruments.firstIndex(of: hit.instrument) else { return nil }
-            return Event(frame: hit.frame, sampleIndex: index, gain: channel.blend / 100 * hit.velocity)
+            guard settings.isActive(hit.instrument), channel.blend > 0 else { continue }
+            let key = "\(hit.instrument.rawValue)#\(channel.sampleVariant)"
+            let index: Int
+            if let existing = indexOf[key] {
+                index = existing
+            } else {
+                index = sounds.count
+                indexOf[key] = index
+                sounds.append(SampleBank.sample(hit.instrument, variant: channel.sampleVariant, sampleRate: sampleRate))
+            }
+            built.append(Event(frame: hit.frame, sampleIndex: index, gain: channel.blend / 100 * hit.velocity))
         }
-        .sorted { $0.frame < $1.frame }
+        samples = sounds
+        maxLength = sounds.map(\.count).max() ?? 0
+        events = built.sorted { $0.frame < $1.frame }
     }
 
     public var isEmpty: Bool { events.isEmpty }
@@ -746,3 +810,5 @@ public struct SampleLayer: Sendable {
 // cymbal groups, octave-band fingerprints with owner teaching (calibration), extra detectors, new samples.
 // 2026-11-28 — Claude (Claude Code), owner-approved ("start off with just kick and snare"): owner-tunable
 // hidden detection stems for kick and snare (DetectionBand, StemFilter, stem retuning, separation in dB).
+// 2026-11-28 — Claude (Claude Code), owner-approved ("5 snare and 5 bass samples"): five synthesized kick and
+// five snare variants (SampleBank.variantNames), per-drum sampleVariant, layer builds only the sounds in use.
