@@ -126,7 +126,7 @@ struct ContentView: View {
                 listenSwitch.padding(.bottom, 12)
             }
         }
-        .frame(height: 318)
+        .frame(height: 270)
         .clipped()
         .overlay {
             if let text = busyText {
@@ -211,9 +211,15 @@ struct ContentView: View {
 
     private var canExport: Bool { model.render != nil && !model.phase.isBusy }
 
+    /// Exports, then measures sync straight away so the result is ready on the Sync panel.
     private func export() {
         tool = .sync
-        Task { await model.export() }
+        Task {
+            await model.export()
+            if model.phase == .ready, model.lastExportURL != nil {
+                await model.measureSync()
+            }
+        }
     }
 
     private var busyText: String? {
@@ -235,3 +241,5 @@ struct ContentView: View {
 // 2026-11-27 — Claude (Claude Code), owner-approved: replaced the Form screen with the chosen
 // CapCut-style layout (fixed video, transport and timeline; Kit and Sync tool panels; red accent).
 // Import, listen, processing, export, original check and sync measurement behave as before.
+// 2026-11-27 — Claude (Claude Code), owner-approved: v0.4 shortens the video area (318 → 270 pt) so
+// the panel shows more, and measures sync automatically after each export.

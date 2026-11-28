@@ -62,8 +62,24 @@ public enum SyncAnalyzer {
                                    offsetMilliseconds: est.lagSamples / analysisRate * 1000,
                                    correlation: est.correlation, hitSearchLimit: est.hitLimit)
         }
-        let s = try await measureWindow(0)
-        let e = try await measureWindow(endStart)
+        // A window with no clear hits (silence or a quiet ending) gives no usable peak. In that case
+        // step inward one window at a time, up to `maxSearchSteps` times, and keep the first reliable
+        // window. If none is found, the unreliable result is returned and the app says so.
+        let maxSearchSteps = 8
+        var s = try await measureWindow(0)
+        var e = try await measureWindow(endStart)
+        var step = 1
+        while !s.isReliable, step <= maxSearchSteps, Double(step + 1) * window < endStart {
+            let m = try await measureWindow(Double(step) * window)
+            if m.isReliable { s = m }
+            step += 1
+        }
+        step = 1
+        while !e.isReliable, step <= maxSearchSteps, endStart - Double(step) * window > s.windowStartSeconds + window {
+            let m = try await measureWindow(endStart - Double(step) * window)
+            if m.isReliable { e = m }
+            step += 1
+        }
 
         let srcVideo = try await original.loadTracks(withMediaType: .video).first
         let outVideo = try await exported.loadTracks(withMediaType: .video).first
@@ -75,7 +91,7 @@ public enum SyncAnalyzer {
         }
         return SyncReport(start: s, end: e, driftMilliseconds: e.offsetMilliseconds - s.offsetMilliseconds,
                           videoStartDeltaMilliseconds: startDelta, videoDurationDeltaMilliseconds: durationDelta,
-                          method: "Audio cross-correlation vs. source audio, \(Int(window)) s windows at start and end, ±\(Int(maxLagMilliseconds)) ms, mono 48 kHz; video track timing from metadata")
+                          method: "Audio cross-correlation vs. source audio, \(Int(window)) s windows near the start and the end (moved inward past quiet parts), ±\(Int(maxLagMilliseconds)) ms, mono 48 kHz; video track timing from metadata")
     }
 
     /// Decodes `duration` seconds from `start` as mono Float at `analysisRate`.
@@ -148,3 +164,6 @@ public enum SyncAnalyzer {
         return (refined - Double(maxLag), scores[best], hitLimit)
     }
 }
+
+// 2026-11-27 — Claude (Claude Code), owner-approved: measure() now moves a start or end window
+// inward past quiet parts (an iPhone take with a quiet ending gave r = 0 and a false -100 ms).
